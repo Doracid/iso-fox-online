@@ -1,0 +1,9 @@
+{
+  "api_url": "https://api.siliconflow.cn/v1/images/generations",
+  "model": "Qwen/Qwen-Image-Edit-2509",
+  "review_model": "deepseek-ai/DeepSeek-V4.1-Flash",
+  "api_key": "",
+  "ark_api_key": "",
+  "service_token": "",
+  "image_result_path": ""
+}

@@ -1,0 +1,163 @@
+{
+  "foxDamage": 18,
+  "foxWindup": 0.12,
+  "foxActive": 0.1,
+  "foxRecovery": 0.18,
+  "foxCooldown": 0.46,
+  "meleeWindup": [
+    0.06,
+    0.28
+  ],
+  "rangedWindup": [
+    0.06,
+    0.2
+  ],
+  "active": [
+    0.05,
+    0.2
+  ],
+  "recovery": [
+    0.1,
+    0.26
+  ],
+  "meleeCycle": [
+    0.32,
+    0.78
+  ],
+  "rangedCycle": [
+    0.36,
+    0.66
+  ],
+  "projectileSpeed": [
+    20,
+    40
+  ],
+  "roles": [
+    {
+      "id": "fighter",
+      "label": "战士",
+      "health": [
+        90,
+        115
+      ],
+      "move": [
+        0.88,
+        1.14
+      ]
+    },
+    {
+      "id": "tank",
+      "label": "坦克",
+      "health": [
+        115,
+        155
+      ],
+      "move": [
+        0.72,
+        1.03
+      ]
+    },
+    {
+      "id": "shooter",
+      "label": "射手",
+      "health": [
+        75,
+        108
+      ],
+      "move": [
+        0.83,
+        1.15
+      ]
+    },
+    {
+      "id": "skirmisher",
+      "label": "游击",
+      "health": [
+        65,
+        100
+      ],
+      "move": [
+        1.03,
+        1.27
+      ]
+    }
+  ],
+  "styles": [
+    {
+      "id": "balanced",
+      "label": "均衡",
+      "dps": [
+        18,
+        48
+      ]
+    },
+    {
+      "id": "control",
+      "label": "控制",
+      "dps": [
+        8,
+        35
+      ]
+    },
+    {
+      "id": "burst",
+      "label": "爆发",
+      "dps": [
+        4,
+        50
+      ]
+    },
+    {
+      "id": "damageOverTime",
+      "label": "持续伤害",
+      "dps": [
+        20,
+        58
+      ]
+    }
+  ],
+  "rangedBurst": {
+    "count": [2, 12],
+    "interval": [0.06, 0.12],
+    "defaultCount": 8,
+    "defaultInterval": 0.08,
+    "maxWindup": 0.06,
+    "maxActive": 0.04,
+    "maxRecovery": 0.08
+  },
+  "dashDistance": [0.25, 1.8],
+  "limits": {
+    "cooldown": [
+      0.16,
+      30
+    ],
+    "damage": [
+      0,
+      100
+    ],
+    "health": [
+      55,
+      170
+    ],
+    "move": [
+      0.65,
+      1.35
+    ],
+    "windup": [
+      0.04,
+      2.5
+    ],
+    "active": [
+      0.03,
+      1.2
+    ],
+    "recovery": [
+      0.04,
+      2.5
+    ],
+    "speed": [
+      20,
+      55
+    ]
+  }
+}

@@ -1,0 +1,377 @@
+{
+  "sampleRate": 48000,
+  "bitDepth": 16,
+  "source": "Original procedural synthesis; no external samples or model calls",
+  "assets": [
+    {
+      "file": "SFX/Attack/Melee_Swing_01.wav",
+      "label": "通用挥击",
+      "duration": 0.18,
+      "channels": 1,
+      "peakDb": -7.54,
+      "rmsDb": -19.89,
+      "sha256": "cd9d79c2c63e7f96cc33524b5769ad98de5beb83423ed61b439f309457cccea2"
+    },
+    {
+      "file": "SFX/Attack/Melee_Heavy_01.wav",
+      "label": "通用重挥击",
+      "duration": 0.3,
+      "channels": 1,
+      "peakDb": -5.51,
+      "rmsDb": -15.81,
+      "sha256": "0d30cf41b8dec5f187ddd548a5439c71a08c5f3a09a5f3b25e568a6fa689152f"
+    },
+    {
+      "file": "SFX/Impact/Hit_Light_01.wav",
+      "label": "通用轻命中",
+      "duration": 0.16,
+      "channels": 1,
+      "peakDb": -4.73,
+      "rmsDb": -20.37,
+      "sha256": "7fd3ecbc5d37f875e3effdce1fe3476a1face3622f6356ffe7c3661fd5b70ea8"
+    },
+    {
+      "file": "SFX/Impact/Hit_Heavy_01.wav",
+      "label": "通用重命中",
+      "duration": 0.28,
+      "channels": 1,
+      "peakDb": -2.85,
+      "rmsDb": -17.57,
+      "sha256": "1cf7a8bbd8d2976e390846b03cd883c77d9385b930bf814533a961066f9acb3f"
+    },
+    {
+      "file": "SFX/Attack/Ranged_Fire_01.wav",
+      "label": "通用远程发射",
+      "duration": 0.12,
+      "channels": 1,
+      "peakDb": -7.96,
+      "rmsDb": -15.9,
+      "sha256": "a4d1e93f7584e1c77507f1d1a32b3987bd885ec8be6e157eed64b8338ebafe01"
+    },
+    {
+      "file": "SFX/Attack/Melee_Swing_02.wav",
+      "label": "通用挥击",
+      "duration": 0.18,
+      "channels": 1,
+      "peakDb": -7.54,
+      "rmsDb": -19.5,
+      "sha256": "6f972055f1cf7c51129dcb58a839eb261e15bceec72ed6cb180f920ab972a360"
+    },
+    {
+      "file": "SFX/Attack/Melee_Heavy_02.wav",
+      "label": "通用重挥击",
+      "duration": 0.3,
+      "channels": 1,
+      "peakDb": -5.51,
+      "rmsDb": -16.01,
+      "sha256": "fa5df28282129eccdc80e2d8e1899f172737a6c86d7862a6ea04c74ba72d0065"
+    },
+    {
+      "file": "SFX/Impact/Hit_Light_02.wav",
+      "label": "通用轻命中",
+      "duration": 0.16,
+      "channels": 1,
+      "peakDb": -4.73,
+      "rmsDb": -20.56,
+      "sha256": "538509c3c6b228c380eb9038c095aab93db7ac87de0f9d8ea86b0f9459e54468"
+    },
+    {
+      "file": "SFX/Impact/Hit_Heavy_02.wav",
+      "label": "通用重命中",
+      "duration": 0.28,
+      "channels": 1,
+      "peakDb": -2.85,
+      "rmsDb": -17.72,
+      "sha256": "65d7446b947c95a03a27e3e2df8a8edbf6b914cb71425022897560c14ce0ce1d"
+    },
+    {
+      "file": "SFX/Attack/Ranged_Fire_02.wav",
+      "label": "通用远程发射",
+      "duration": 0.12,
+      "channels": 1,
+      "peakDb": -7.96,
+      "rmsDb": -15.49,
+      "sha256": "4956b9936a7c32acf8e14f5d63dc3dc745f7d0cb1840d60873018012fef39563"
+    },
+    {
+      "file": "SFX/Attack/Melee_Swing_03.wav",
+      "label": "通用挥击",
+      "duration": 0.18,
+      "channels": 1,
+      "peakDb": -7.54,
+      "rmsDb": -19.73,
+      "sha256": "f1009b9c92599f23dae6f24b7e3eec88ec28a1601e36b6fd5e8c22ceb76cba54"
+    },
+    {
+      "file": "SFX/Attack/Melee_Heavy_03.wav",
+      "label": "通用重挥击",
+      "duration": 0.3,
+      "channels": 1,
+      "peakDb": -5.51,
+      "rmsDb": -15.94,
+      "sha256": "16c9ae889dd446d37e879b798d4b8fa74293909b5ddd8dd65f069c3e875e67db"
+    },
+    {
+      "file": "SFX/Impact/Hit_Light_03.wav",
+      "label": "通用轻命中",
+      "duration": 0.16,
+      "channels": 1,
+      "peakDb": -4.73,
+      "rmsDb": -20.85,
+      "sha256": "a7b3c146ad30c3e48241f951ef88b2bd345a7672bac5eecfc6f7c00133d7ce82"
+    },
+    {
+      "file": "SFX/Impact/Hit_Heavy_03.wav",
+      "label": "通用重命中",
+      "duration": 0.28,
+      "channels": 1,
+      "peakDb": -2.85,
+      "rmsDb": -17.61,
+      "sha256": "2758165a640300d648e99aac50b561e52713b24d027cc803778836bdf5d70111"
+    },
+    {
+      "file": "SFX/Attack/Ranged_Fire_03.wav",
+      "label": "通用远程发射",
+      "duration": 0.12,
+      "channels": 1,
+      "peakDb": -7.96,
+      "rmsDb": -15.69,
+      "sha256": "187f61f81916002a1d16a71af1886f945b85d1f329d013ff3fbc0ec486941ec8"
+    },
+    {
+      "file": "SFX/Impact/Projectile_Hit.wav",
+      "label": "弹丸命中",
+      "duration": 0.15,
+      "channels": 1,
+      "peakDb": -5.04,
+      "rmsDb": -15.0,
+      "sha256": "5bba8aee26bd02d1efce41664f387d783e86c66def31cd74da455b1da5d5ebd4"
+    },
+    {
+      "file": "SFX/Player/Player_Hurt.wav",
+      "label": "自身受伤",
+      "duration": 0.24,
+      "channels": 1,
+      "peakDb": -4.15,
+      "rmsDb": -10.08,
+      "sha256": "a0209dce191c5def51c669f9c0623dc612895f6fab44f5a56e4cf5745bbbbbe8"
+    },
+    {
+      "file": "SFX/Player/Dash.wav",
+      "label": "冲刺掠过",
+      "duration": 0.34,
+      "channels": 1,
+      "peakDb": -13.46,
+      "rmsDb": -30.94,
+      "sha256": "560b437cbd3388f1a62da5a6d6dc2777557bd38eb369950c5396925341abfbbd",
+      "variant": "E WindGust, -3 dB"
+    },
+    {
+      "file": "SFX/Player/Heal_Pickup.wav",
+      "label": "拾取血包并回血",
+      "duration": 0.585,
+      "channels": 1,
+      "peakDb": -6.38,
+      "rmsDb": -16.75,
+      "sha256": "9d03bee3dccc6a7a73f6fbf8e466356fbda420c03ed502815bbb9b9aae774556"
+    },
+    {
+      "file": "SFX/Player/MoveSpeed_Pickup.wav",
+      "label": "拾取移速增益",
+      "duration": 0.33,
+      "channels": 1,
+      "peakDb": -6.74,
+      "rmsDb": -15.0,
+      "sha256": "06abbbd0798671c0a9c590b2cdb3b7ea7ab4a80e2a048cf5a263693a6764620e"
+    },
+    {
+      "file": "SFX/Player/Damage_Pickup.wav",
+      "label": "拾取伤害增益",
+      "duration": 0.39,
+      "channels": 1,
+      "peakDb": -5.68,
+      "rmsDb": -18.31,
+      "sha256": "4e352b7cb6b3b29636ea0397eccc7606eb1b3b41c5459214905ce3694f5b08ad"
+    },
+    {
+      "file": "SFX/Player/AttackSpeed_Pickup.wav",
+      "label": "拾取攻速增益",
+      "duration": 0.322,
+      "channels": 1,
+      "peakDb": -6.56,
+      "rmsDb": -15.85,
+      "sha256": "03ff4ab43d8574c4f7e8e8a5f1b6e672503826b9833abea74ce4380c545f9e7c"
+    },
+    {
+      "file": "SFX/Player/Shield_Gain.wav",
+      "label": "获得护盾",
+      "duration": 0.44,
+      "channels": 1,
+      "peakDb": -6.38,
+      "rmsDb": -17.74,
+      "sha256": "31c0a5733367565da8a0eab6179ad07048190ed9901a2852db9fca1f7cfd2874"
+    },
+    {
+      "file": "SFX/Player/Shield_Break.wav",
+      "label": "护盾破碎",
+      "duration": 0.3,
+      "channels": 1,
+      "peakDb": -4.15,
+      "rmsDb": -17.49,
+      "sha256": "24fcee4de19709a30f0da1904675ff2ce26ab07b957f34c2238a48a5023ee0de"
+    },
+    {
+      "file": "SFX/Player/Death.wav",
+      "label": "角色阵亡",
+      "duration": 0.7,
+      "channels": 1,
+      "peakDb": -5.04,
+      "rmsDb": -14.69,
+      "sha256": "da514b9f28c30efea697771774cde030b8e20677d103db50ed818199968754fa"
+    },
+    {
+      "file": "SFX/Skills/Root_Apply.wav",
+      "label": "定身施加",
+      "duration": 0.2,
+      "channels": 1,
+      "peakDb": -6.38,
+      "rmsDb": -13.12,
+      "sha256": "19a9a6eea58967e91bfcfbe2d9366695c589e418c1603dad176b57343af66167"
+    },
+    {
+      "file": "SFX/Skills/Area_Spawn.wav",
+      "label": "区域落地",
+      "duration": 0.32,
+      "channels": 1,
+      "peakDb": -6.94,
+      "rmsDb": -13.93,
+      "sha256": "3705f60d1b5c85a76ac497353666f6c62c3249e3fab2632776720aa3ca8f4bdd"
+    },
+    {
+      "file": "SFX/Skills/Wave_Expand.wav",
+      "label": "冲击波扩散",
+      "duration": 0.5,
+      "channels": 1,
+      "peakDb": -3.88,
+      "rmsDb": -11.21,
+      "sha256": "8a8c60239921abd944b5f6c9f98ca8c8a9f1459ccc9077a11a546fcd5fce7e73"
+    },
+    {
+      "file": "SFX/Skills/Explosion.wav",
+      "label": "爆炸",
+      "duration": 0.75,
+      "channels": 1,
+      "peakDb": -2.16,
+      "rmsDb": -12.57,
+      "sha256": "681c02580bc25d83e44309e843a8772ab2c978fab3a0aac1eb613cb1cbe9cfb5"
+    },
+    {
+      "file": "SFX/Skills/DamageOverTime_Tick.wav",
+      "label": "持续伤害轻提示",
+      "duration": 0.25,
+      "channels": 1,
+      "peakDb": -13.98,
+      "rmsDb": -24.89,
+      "sha256": "cb1ff29846c50cccebc1cf82f2c6da95dcbbf9466137b4fe92614f1ff63f4bd8"
+    },
+    {
+      "file": "SFX/UI/UI_Click.wav",
+      "label": "界面点击",
+      "duration": 0.08,
+      "channels": 1,
+      "peakDb": -11.06,
+      "rmsDb": -18.84,
+      "sha256": "e3fa96bbfbeabf0672b5027d0bcbfb96059ee521bf034fdc64daa1e433dc28c1"
+    },
+    {
+      "file": "SFX/UI/UI_Confirm.wav",
+      "label": "界面确认",
+      "duration": 0.24,
+      "channels": 1,
+      "peakDb": -8.4,
+      "rmsDb": -17.56,
+      "sha256": "87bdf0b4a12f2d605ce52d08cfcd498f956c738b2b8ca40a31700891eae62c2c"
+    },
+    {
+      "file": "SFX/UI/UI_Error.wav",
+      "label": "操作失败",
+      "duration": 0.235,
+      "channels": 1,
+      "peakDb": -9.37,
+      "rmsDb": -16.89,
+      "sha256": "a7fe2928f3781eed8789ef559a8c8ee975a389b1b7174b2854e49a6ea9961a69"
+    },
+    {
+      "file": "SFX/UI/Ready_Left.wav",
+      "label": "左键技能就绪",
+      "duration": 0.21,
+      "channels": 1,
+      "peakDb": -10.46,
+      "rmsDb": -19.81,
+      "sha256": "12516fc9555e91c4a99a5c7ac348a4c8d2987487ecb5b8041994e9194767c7e0"
+    },
+    {
+      "file": "SFX/UI/Ready_Right.wav",
+      "label": "右键技能就绪",
+      "duration": 0.25,
+      "channels": 1,
+      "peakDb": -10.46,
+      "rmsDb": -19.69,
+      "sha256": "07743ec21a8e2fc91da3e621b4b524cb13cdfa00d7fb67b18bf747d40d0087ad"
+    },
+    {
+      "file": "SFX/UI/Match_Victory.wav",
+      "label": "胜利结算",
+      "duration": 1.24,
+      "channels": 1,
+      "peakDb": -5.04,
+      "rmsDb": -15.14,
+      "sha256": "3f357938772f7f1ea3aedba32355bda7b7900e5916f4d10af1cee6c81ad5fa14"
+    },
+    {
+      "file": "SFX/UI/Match_Defeat.wav",
+      "label": "失败结算",
+      "duration": 1.23,
+      "channels": 1,
+      "peakDb": -6.56,
+      "rmsDb": -17.24,
+      "sha256": "2e51a80df345733f1e29194f0c22b971cdaa2e0c539d82e46cd8edecd39f361d"
+    },
+    {
+      "file": "Music/Lobby_Loop.wav",
+      "label": "大厅主题",
+      "duration": 73.8461,
+      "channels": 2,
+      "peakDb": -7.96,
+      "rmsDb": -22.65,
+      "sha256": "3e8684f0a1ed793bac5a3050461ad27e20cdb4424b10e152c9dfb5cd83fde88f",
+      "bpm": 104,
+      "bars": 32,
+      "loop": true
+    },
+    {
+      "file": "Music/Battle_Loop.wav",
+      "label": "对战主题",
+      "duration": 90.0,
+      "channels": 2,
+      "peakDb": -7.33,
+      "rmsDb": -21.53,
+      "sha256": "bf6383d44ad8b9aece40b5ad8d3e73d73c83fcbc130f42ab5e9ed7d502e89a75",
+      "bpm": 128,
+      "bars": 48,
+      "loop": true
+    },
+    {
+      "file": "Music/Tension_Loop.wav",
+      "label": "紧张主题",
+      "duration": 30.0,
+      "channels": 2,
+      "peakDb": -7.33,
+      "rmsDb": -21.19,
+      "sha256": "74da1326ddbcd2deb540058429d570a747af725040315f4aeacb6d11b815b4be",
+      "bpm": 128,
+      "bars": 16,
+      "loop": true
+    }
+  ]
+}

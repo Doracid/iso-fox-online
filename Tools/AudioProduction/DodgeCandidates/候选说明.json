@@ -1,0 +1,27 @@
+{
+  "format": "48000 Hz / mono / 16-bit PCM",
+  "note": "Preview repeats each candidate three times. Existing in-game Dash.wav is unchanged.",
+  "candidates": [
+    {
+      "file": "Dodge_A_WindSlice.wav",
+      "label": "A 短促风切：干净利落，存在感较低",
+      "duration": 0.145,
+      "peakDb": -6.38,
+      "rmsDb": -20.06
+    },
+    {
+      "file": "Dodge_B_AirPass.wav",
+      "label": "B 空气掠过：柔和、顺滑，有贴身穿过感",
+      "duration": 0.225,
+      "peakDb": -6.38,
+      "rmsDb": -23.45
+    },
+    {
+      "file": "Dodge_C_QuickSlip.wav",
+      "label": "C 轻盈疾闪：两段紧密气流，速度提示更鲜明",
+      "duration": 0.18,
+      "peakDb": -6.38,
+      "rmsDb": -21.26
+    }
+  ]
+}

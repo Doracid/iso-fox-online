@@ -1,0 +1,35 @@
+{
+    "name": "Unity.Sync.Relay",
+    "rootNamespace": "Unity.Sync.Relay",
+    "references": [
+        "Unity.Networking.Transport",
+        "Unity.UOS.Transport.Kcp2k",
+        "endel.nativewebsocket",
+        "Unity.Netcode.Runtime",
+        "Mirror",
+        "FishNet.Runtime",
+        "Unity.UOS.Common",
+        "Unity.Collections",
+        "Wx"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": true,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [
+        {
+            "name": "com.unity.netcode.gameobjects",
+            "expression": "1.3.1",
+            "define": "NETCODE_GAMEOBJECTS_1_3_1"
+        },
+        {
+            "name": "com.unity.transport",
+            "expression": "2.0.0-exp",
+            "define": "UTP_TRANSPORT_2_0_ABOVE"
+        }
+    ],
+    "noEngineReferences": false
+}

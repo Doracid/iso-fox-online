@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI 精灵测试台</title>
+  <link rel="stylesheet" href="/lab.css">
+  <script src="/lab.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand"><span class="fox-mark" aria-hidden="true"></span><span>等距联机 <span class="brand-divider">/</span> 创作工具</span></div>
+      <div class="service"><span id="connection" class="connection">连接中</span><a href="http://127.0.0.1:8768/combat">战斗形态测试台 ↗</a><a href="http://127.0.0.1:8768/" target="_blank" rel="noopener">服务设置 ↗</a></div>
+    </div>
+  </header>
+  <main>
+    <div class="heading">
+      <h1>AI 精灵测试台</h1>
+      <p>试提示词、换参考图，直接对照模型原图和游戏切图。</p>
+    </div>
+    <div class="workspace">
+      <section class="panel editor" aria-labelledby="editor-title">
+        <div class="panel-heading"><h2 id="editor-title">生成设置</h2></div>
+        <form id="studio">
+          <div class="model-field">
+            <label for="model">绘图模型</label><select id="model" aria-label="绘图模型"></select>
+          </div>
+          <p id="libtv-settings" class="hint" hidden><button type="button" id="libtv-login" class="text-button">连接 LibTV</button><a id="libtv-authorize" target="_blank" rel="noopener noreferrer" hidden>打开授权页 ↗</a><span id="libtv-notice" role="status"></span></p>
+          <div class="model-field">
+            <label for="character-description">角色描述</label>
+            <input type="text" id="character-description" maxlength="240" placeholder="输入想生成的角色">
+          </div>
+          <div class="field-heading"><label for="prompt">提示词</label><button type="button" id="reset-prompt" class="text-button">载入通用提示词</button></div>
+          <textarea id="prompt" maxlength="8000" spellcheck="false" required autocomplete="off" placeholder="输入你要发给模型的完整提示词"></textarea>
+          <div class="field-heading references-heading">
+            <span id="references-label">参考图 <small id="ref-count"></small></span>
+            <div class="reference-actions">
+              <button type="button" id="reset-refs" class="text-button">使用占位图</button>
+              <button type="button" id="fox-ref" class="text-button">使用狐狸图</button>
+            </div>
+          </div>
+          <div class="references" id="references" aria-labelledby="references-label"></div>
+          <input type="file" id="reference-files" accept="image/png,image/jpeg,image/webp" multiple hidden>
+          <p class="hint" id="reference-hint"></p>
+          <div class="seed-field" id="seed-field">
+            <label for="seed">随机种子 <small>选填</small></label>
+            <input type="number" id="seed" min="0" max="9999999999" step="1" inputmode="numeric" placeholder="留空为随机">
+          </div>
+          <button class="primary" id="generate" type="submit" disabled>开始生成</button>
+          <p id="billing" class="hint billing">每次点击提交一次绘图，使用所选平台的 API 额度。</p>
+          <p id="form-message" class="form-message" role="status" hidden></p>
+        </form>
+      </section>
+      <section class="panel results" aria-labelledby="results-title">
+        <div class="panel-heading">
+          <h2 id="results-title">生成结果</h2>
+          <div class="result-actions">
+            <input id="sheet-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+            <button type="button" class="text-button" id="import-sheet">导入已有精灵图</button>
+            <span class="tag" id="result-status">尚未生成</span>
+          </div>
+        </div>
+        <div class="result-toolbar">
+          <div class="tabs" aria-label="查看方式">
+            <button type="button" data-view="raw" class="selected" aria-pressed="true">模型原图</button>
+            <button type="button" data-view="atlas" aria-pressed="false" disabled>游戏图集</button>
+            <button type="button" data-view="motion" aria-pressed="false" disabled>动作预览</button>
+          </div>
+          <label id="grid-label" class="check"><input type="checkbox" id="grid"> 显示 5×6 网格</label>
+        </div>
+        <div class="viewport" id="viewport">
+          <div class="empty" id="empty">
+            <div class="outline-grid" aria-hidden="true"></div>
+            <p id="empty-message">模型原图会显示在这里</p>
+          </div>
+          <a target="_blank" rel="noopener" class="sheet-wrap" id="sheet-wrap" hidden>
+            <img id="result-image" alt="生成的精灵表">
+            <div class="sheet-grid" id="sheet-grid" aria-hidden="true" hidden></div>
+          </a>
+          <div class="motion" id="motion" hidden>
+            <canvas id="preview" width="208" height="208" aria-label="精灵动作预览"></canvas>
+            <div id="facings" class="facings" aria-label="预览朝向"></div>
+            <div class="mode" aria-label="预览动作">
+              <button type="button" data-moving="false" class="selected" aria-pressed="true">待机</button>
+              <button type="button" data-moving="true" aria-pressed="false">移动</button>
+            </div>
+          </div>
+        </div>
+        <div class="result-footer">
+          <p id="import-message" class="hint error" role="status" hidden></p>
+          <p id="result-detail" class="hint" aria-live="polite">原图可打开查看原尺寸。</p>
+          <div class="result-actions">
+            <button type="button" class="text-button" id="restore-settings" hidden>载入本次设置</button>
+            <a class="text-button" id="libtv-canvas" target="_blank" rel="noopener noreferrer" hidden>打开 LibTV 画布 ↗</a>
+            <a class="text-button" id="download" hidden>下载原图</a>
+          </div>
+        </div>
+      </section>
+    </div>
+    <section class="panel history" aria-labelledby="history-title">
+      <div class="panel-heading"><h2 id="history-title">测试记录</h2><span class="hint" id="history-count"></span></div>
+      <p id="history-empty" class="hint">生成和导入的精灵图会保存在本机。</p>
+      <div id="history"></div>
+    </section>
+  </main>
+</body>
+</html>

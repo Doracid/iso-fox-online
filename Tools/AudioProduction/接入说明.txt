@@ -1,0 +1,13 @@
+﻿音频接入说明
+
+进入Unity播放模式后自动启动，不需要手动修改场景或预制体。
+大厅音乐在菜单与非对战状态播放；本地玩家进入Playing时播放对战音乐；第4波起切换紧张音乐；切换淡化1.2秒。
+F8打开/关闭声音设置，分别控制总音量、背景音乐、战斗音效、界面提示；设置保存在PlayerPrefs。
+
+事件：FormMotionRpc通用出手；TrialSlash/Shot兼容旧训练攻击；TrialHit/ArenaImpact命中；VitalsChanged自身受伤和阵亡；ArenaHeal血包恢复；Dodge残影冲刺；FormEffectsView技能出现与护盾提前消失；ReceiveRound倒计时和结算；主人冷却计时完成；Button.onClick通用点击；角色生成错误提示。
+伤害低于30使用轻动作/命中，高于或等于30使用重动作/命中。全部角色共用同一组音效。
+同类同发射者限频、同一音频最多3个并发，全局24个音效源；世界声音距离衰减和声像变化，受伤/就绪等本地提示不受距离影响。普通出手来自已接受攻击的客户端RPC，不额外发送音频RPC。
+
+资源：Assets/Audio；运行时引用表：Assets/Resources/GameAudioBank.asset；管理器：Assets/Scripts/Audio/GameAudio.cs。
+验证：Logs/audio-integration-compile.txt、Logs/audio-runtime-validation.txt。AudioRuntimeValidation.cs是隔离项目的编辑器测试入口，复制到独立验证项目Assets/Editor后运行；不要在正在开发的编辑器内直接运行，会退出Unity。
+本次没有自动commit或切换分支，原有工作区修改保留。

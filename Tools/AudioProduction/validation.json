@@ -1,0 +1,267 @@
+{
+  "passed": 37,
+  "checks": [
+    {
+      "file": "SFX/Attack/Melee_Swing_01.wav",
+      "valid": true,
+      "duration": 0.18,
+      "peakDb": -7.54,
+      "rmsDb": -19.89
+    },
+    {
+      "file": "SFX/Attack/Melee_Heavy_01.wav",
+      "valid": true,
+      "duration": 0.3,
+      "peakDb": -5.51,
+      "rmsDb": -15.81
+    },
+    {
+      "file": "SFX/Impact/Hit_Light_01.wav",
+      "valid": true,
+      "duration": 0.16,
+      "peakDb": -4.73,
+      "rmsDb": -20.37
+    },
+    {
+      "file": "SFX/Impact/Hit_Heavy_01.wav",
+      "valid": true,
+      "duration": 0.28,
+      "peakDb": -2.85,
+      "rmsDb": -17.57
+    },
+    {
+      "file": "SFX/Attack/Ranged_Fire_01.wav",
+      "valid": true,
+      "duration": 0.12,
+      "peakDb": -7.96,
+      "rmsDb": -15.9
+    },
+    {
+      "file": "SFX/Attack/Melee_Swing_02.wav",
+      "valid": true,
+      "duration": 0.18,
+      "peakDb": -7.54,
+      "rmsDb": -19.5
+    },
+    {
+      "file": "SFX/Attack/Melee_Heavy_02.wav",
+      "valid": true,
+      "duration": 0.3,
+      "peakDb": -5.51,
+      "rmsDb": -16.01
+    },
+    {
+      "file": "SFX/Impact/Hit_Light_02.wav",
+      "valid": true,
+      "duration": 0.16,
+      "peakDb": -4.73,
+      "rmsDb": -20.56
+    },
+    {
+      "file": "SFX/Impact/Hit_Heavy_02.wav",
+      "valid": true,
+      "duration": 0.28,
+      "peakDb": -2.85,
+      "rmsDb": -17.72
+    },
+    {
+      "file": "SFX/Attack/Ranged_Fire_02.wav",
+      "valid": true,
+      "duration": 0.12,
+      "peakDb": -7.96,
+      "rmsDb": -15.49
+    },
+    {
+      "file": "SFX/Attack/Melee_Swing_03.wav",
+      "valid": true,
+      "duration": 0.18,
+      "peakDb": -7.54,
+      "rmsDb": -19.73
+    },
+    {
+      "file": "SFX/Attack/Melee_Heavy_03.wav",
+      "valid": true,
+      "duration": 0.3,
+      "peakDb": -5.51,
+      "rmsDb": -15.94
+    },
+    {
+      "file": "SFX/Impact/Hit_Light_03.wav",
+      "valid": true,
+      "duration": 0.16,
+      "peakDb": -4.73,
+      "rmsDb": -20.85
+    },
+    {
+      "file": "SFX/Impact/Hit_Heavy_03.wav",
+      "valid": true,
+      "duration": 0.28,
+      "peakDb": -2.85,
+      "rmsDb": -17.61
+    },
+    {
+      "file": "SFX/Attack/Ranged_Fire_03.wav",
+      "valid": true,
+      "duration": 0.12,
+      "peakDb": -7.96,
+      "rmsDb": -15.69
+    },
+    {
+      "file": "SFX/Impact/Projectile_Hit.wav",
+      "valid": true,
+      "duration": 0.15,
+      "peakDb": -5.04,
+      "rmsDb": -15.0
+    },
+    {
+      "file": "SFX/Player/Player_Hurt.wav",
+      "valid": true,
+      "duration": 0.24,
+      "peakDb": -4.15,
+      "rmsDb": -10.08
+    },
+    {
+      "file": "SFX/Player/Dash.wav",
+      "valid": true,
+      "duration": 0.27,
+      "peakDb": -6.74,
+      "rmsDb": -16.64
+    },
+    {
+      "file": "SFX/Player/Heal_Pickup.wav",
+      "valid": true,
+      "duration": 0.585,
+      "peakDb": -6.38,
+      "rmsDb": -16.75
+    },
+    {
+      "file": "SFX/Player/Shield_Gain.wav",
+      "valid": true,
+      "duration": 0.44,
+      "peakDb": -6.38,
+      "rmsDb": -17.74
+    },
+    {
+      "file": "SFX/Player/Shield_Break.wav",
+      "valid": true,
+      "duration": 0.3,
+      "peakDb": -4.15,
+      "rmsDb": -17.49
+    },
+    {
+      "file": "SFX/Player/Death.wav",
+      "valid": true,
+      "duration": 0.7,
+      "peakDb": -5.04,
+      "rmsDb": -14.69
+    },
+    {
+      "file": "SFX/Skills/Root_Apply.wav",
+      "valid": true,
+      "duration": 0.2,
+      "peakDb": -6.38,
+      "rmsDb": -13.12
+    },
+    {
+      "file": "SFX/Skills/Area_Spawn.wav",
+      "valid": true,
+      "duration": 0.32,
+      "peakDb": -6.94,
+      "rmsDb": -13.93
+    },
+    {
+      "file": "SFX/Skills/Wave_Expand.wav",
+      "valid": true,
+      "duration": 0.5,
+      "peakDb": -3.88,
+      "rmsDb": -11.21
+    },
+    {
+      "file": "SFX/Skills/Explosion.wav",
+      "valid": true,
+      "duration": 0.75,
+      "peakDb": -2.16,
+      "rmsDb": -12.57
+    },
+    {
+      "file": "SFX/Skills/DamageOverTime_Tick.wav",
+      "valid": true,
+      "duration": 0.25,
+      "peakDb": -13.98,
+      "rmsDb": -24.89
+    },
+    {
+      "file": "SFX/UI/UI_Click.wav",
+      "valid": true,
+      "duration": 0.08,
+      "peakDb": -11.06,
+      "rmsDb": -18.84
+    },
+    {
+      "file": "SFX/UI/UI_Confirm.wav",
+      "valid": true,
+      "duration": 0.24,
+      "peakDb": -8.4,
+      "rmsDb": -17.56
+    },
+    {
+      "file": "SFX/UI/UI_Error.wav",
+      "valid": true,
+      "duration": 0.235,
+      "peakDb": -9.37,
+      "rmsDb": -16.89
+    },
+    {
+      "file": "SFX/UI/Ready_Left.wav",
+      "valid": true,
+      "duration": 0.21,
+      "peakDb": -10.46,
+      "rmsDb": -19.81
+    },
+    {
+      "file": "SFX/UI/Ready_Right.wav",
+      "valid": true,
+      "duration": 0.25,
+      "peakDb": -10.46,
+      "rmsDb": -19.69
+    },
+    {
+      "file": "SFX/UI/Match_Victory.wav",
+      "valid": true,
+      "duration": 1.24,
+      "peakDb": -5.04,
+      "rmsDb": -15.14
+    },
+    {
+      "file": "SFX/UI/Match_Defeat.wav",
+      "valid": true,
+      "duration": 1.23,
+      "peakDb": -6.56,
+      "rmsDb": -17.24
+    },
+    {
+      "file": "Music/Lobby_Loop.wav",
+      "valid": true,
+      "duration": 73.84614583333334,
+      "peakDb": -7.96,
+      "rmsDb": -22.65,
+      "seamSampleDelta": 0.0
+    },
+    {
+      "file": "Music/Battle_Loop.wav",
+      "valid": true,
+      "duration": 90.0,
+      "peakDb": -7.33,
+      "rmsDb": -21.53,
+      "seamSampleDelta": 0.0
+    },
+    {
+      "file": "Music/Tension_Loop.wav",
+      "valid": true,
+      "duration": 30.0,
+      "peakDb": -7.33,
+      "rmsDb": -21.19,
+      "seamSampleDelta": 0.0
+    }
+  ]
+}

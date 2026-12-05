@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>魔女小屋 · 工坊生成工作台</title>
+  <link rel="stylesheet" href="workshop.css">
+  <script src="workshop.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-wrap">
+        <a class="brand" href="/workshop">魔女小屋 <span>工坊生成工作台</span></a>
+        <span class="tag-independent">独立于直接问女巫 · 沿用同套模型</span>
+      </div>
+      <nav class="topnav" aria-label="工作台导航">
+        <a href="/workshop" aria-current="page">工坊生成台</a>
+        <a href="/combat">问女巫旧版台</a>
+        <a href="http://127.0.0.1:8766/">精灵对比台 ↗</a>
+        <a href="/">模型配置</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="hero-strip">
+      <div class="hero-copy">
+        <h1>工坊角色生成工作台</h1>
+        <p>直接读取工坊蓝图（近战形状/动作、远程弹道、3.5 机制与契约），以单次 <strong>AI 美术总监</strong> 替代旧版数值发明，按槽位裁剪多余生图并支持近远双槽并行。</p>
+      </div>
+      <div class="model-strip">
+        <div class="model-chip">
+          <span class="chip-label">美术总监 / 视觉</span>
+          <strong id="model-planner">连接中…</strong>
+        </div>
+        <div class="model-chip">
+          <span class="chip-label">绘图模型</span>
+          <strong id="model-drawing">连接中…</strong>
+        </div>
+        <span id="service-badge" class="status-pill" role="status">检查服务中</span>
+      </div>
+    </section>
+
+    <div class="layout">
+      <aside class="sidebar" aria-label="工坊蓝图与记录">
+        <section class="panel">
+          <div class="panel-head">
+            <h2>1. 快速蓝图预设</h2>
+            <span class="panel-hint">覆盖四条独立路线</span>
+          </div>
+          <div id="preset-list" class="preset-grid"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>2. 工坊角色蓝图</h2>
+            <span id="archetype-badge" class="inline-tag">均衡体型</span>
+          </div>
+
+          <form id="workshop-form" class="form-stack">
+            <div class="field-row">
+              <label class="field">
+                <span>角色名</span>
+                <input id="f-name" type="text" maxlength="24" required placeholder="例如：月影剑姬">
+              </label>
+              <label class="field field-check">
+                <input id="f-appearance-only" type="checkbox">
+                <span>仅生成外观（跳过全部攻击图）</span>
+              </label>
+            </div>
+
+            <label class="field">
+              <span>外观与武器描述</span>
+              <textarea id="f-appearance" rows="3" maxlength="400" required spellcheck="false" placeholder="描述服饰、物种、武器或法器以及希望的色彩重点"></textarea>
+            </label>
+
+            <div class="stats-grid">
+              <label class="field">
+                <span>生命值 HP</span>
+                <input id="f-health" type="number" min="80" max="600" step="5" value="215">
+              </label>
+              <label class="field">
+                <span>移速倍率</span>
+                <input id="f-move" type="number" min="0.7" max="1.5" step="0.02" value="1.12">
+              </label>
+              <label class="field">
+                <span>闪避次数</span>
+                <input id="f-dodge" type="number" min="1" max="5" step="1" value="3">
+              </label>
+            </div>
+
+            <fieldset id="melee-box" class="slot-box">
+              <legend>
+                <label class="slot-toggle">
+                  <input id="f-melee-on" type="checkbox" checked>
+                  <span>启用近战动作图</span>
+                </label>
+              </legend>
+              <div id="melee-fields" class="slot-body">
+                <div class="two-col">
+                  <label class="field">
+                    <span>动作类型</span>
+                    <select id="f-melee-action"></select>
+                  </label>
+                  <label class="field">
+                    <span>判定形状</span>
+                    <select id="f-melee-shape"></select>
+                  </label>
+                </div>
+                <div class="two-col">
+                  <label class="field">
+                    <span>攻击距离（格）</span>
+                    <input id="f-melee-reach" type="number" min="0.8" max="4.5" step="0.1" value="2.3">
+                  </label>
+                  <label class="field">
+                    <span>伤害参考</span>
+                    <input id="f-melee-damage" type="number" min="5" max="180" step="5" value="85">
+                  </label>
+                </div>
+                <div class="chip-section">
+                  <span class="chip-title">近战附加机制（影响光效语言）</span>
+                  <div id="melee-effects" class="chip-picker"></div>
+                </div>
+              </div>
+            </fieldset>
+
+            <fieldset id="ranged-box" class="slot-box">
+              <legend>
+                <label class="slot-toggle">
+                  <input id="f-ranged-on" type="checkbox">
+                  <span>启用远程动作图</span>
+                </label>
+              </legend>
+              <div id="ranged-fields" class="slot-body">
+                <div class="two-col">
+                  <label class="field">
+                    <span>弹道飞行方式</span>
+                    <select id="f-ranged-flight"></select>
+                  </label>
+                  <label class="field">
+                    <span>追踪目标</span>
+                    <select id="f-ranged-tracking">
+                      <option value="">无追踪</option>
+                      <option value="enemy">追踪敌人</option>
+                      <option value="ally">追踪友方</option>
+                      <option value="self">折返追踪自身</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="two-col">
+                  <label class="field">
+                    <span>连射发数</span>
+                    <input id="f-ranged-burst" type="number" min="1" max="5" step="1" value="1">
+                  </label>
+                  <label class="field field-check compact-check">
+                    <input id="f-ranged-fieldonly" type="checkbox">
+                    <span>纯地面法阵施法</span>
+                  </label>
+                </div>
+                <div class="chip-section">
+                  <span class="chip-title">远程附加机制（影响弹体造型与主色）</span>
+                  <div id="ranged-effects" class="chip-picker"></div>
+                </div>
+              </div>
+            </fieldset>
+
+            <details class="import-box">
+              <summary>粘贴 Unity 工坊草稿 JSON 一键导入</summary>
+              <div class="import-body">
+                <textarea id="f-import-json" rows="4" spellcheck="false" placeholder="粘贴 CharacterWorkshop 导出的草稿 JSON 或工坊蓝图 JSON"></textarea>
+                <button id="btn-import" type="button" class="btn-ghost">解析并填充到上方表单</button>
+                <p id="import-notice" class="notice" hidden></p>
+              </div>
+            </details>
+
+            <div class="route-preview" aria-live="polite">
+              <div class="route-top">
+                <span id="route-name" class="route-pill">计算路线中…</span>
+                <span id="route-cost" class="route-cost"></span>
+              </div>
+              <ol id="route-steps" class="route-flow"></ol>
+              <p id="route-note" class="route-note"></p>
+            </div>
+
+            <div class="action-row">
+              <button id="btn-generate" class="btn-primary" type="submit" disabled>用当前模型生成</button>
+              <button id="btn-demo" class="btn-secondary" type="button" disabled>离线演示路线</button>
+            </div>
+            <p id="form-error" class="error-box" role="alert" hidden></p>
+          </form>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <h2>3. 工坊生成记录</h2>
+            <span class="panel-hint">网页 + 游戏内工坊同步显示</span>
+          </div>
+          <p id="history-empty" class="empty-hint">还没有工坊生成记录，可以先点「离线演示路线」体验完整流程。</p>
+          <ul id="history-list" class="history-list"></ul>
+        </section>
+      </aside>
+
+      <section class="stage-column" aria-label="生成进度与检查器">
+        <div id="stage-empty" class="panel empty-stage">
+          <div class="empty-emblem">✦</div>
+          <h2>等待工坊蓝图</h2>
+          <p>在左侧选择预设、调整近战/远程槽位或导入 Unity 草稿，即可实时查看裁剪后的专属工序路线并启动生成。</p>
+          <p class="empty-sub">离线演示不消耗任何 API 额度，可用于检查提示词、动作预览与成品 PNG 封装。</p>
+        </div>
+
+        <div id="run-view" class="run-stack" hidden>
+          <section class="panel run-header">
+            <div class="run-title-group">
+              <div class="run-badges">
+                <span id="run-status" class="status-pill">进行中</span>
+                <span id="run-route" class="route-pill">—</span>
+                <span id="run-mode" class="inline-tag">—</span>
+              </div>
+              <h2 id="run-title">—</h2>
+              <p id="run-sub" class="run-sub">—</p>
+            </div>
+            <div class="run-actions">
+              <button id="btn-reuse-atlas" type="button" class="btn-secondary" hidden>复用 30 帧底图重画动作</button>
+              <a id="btn-download" class="btn-primary link-btn" hidden>下载工坊角色 PNG</a>
+            </div>
+          </section>
+
+          <p id="run-error" class="error-box" role="alert" hidden></p>
+
+          <section id="sprite-stage" class="panel" hidden>
+            <div class="panel-head">
+              <h2>五向像素动画预览舞台</h2>
+              <div class="stage-controls">
+                <div id="anim-tabs" class="tab-group" role="tablist"></div>
+                <label class="mini-select">
+                  <span>朝向</span>
+                  <select id="stage-facing"></select>
+                </label>
+                <button id="btn-backdrop" type="button" class="btn-ghost">切换月夜/浅色底</button>
+                <button id="btn-pause" type="button" class="btn-ghost">暂停</button>
+              </div>
+            </div>
+            <div class="stage-canvas-wrap">
+              <div id="canvas-frame" class="canvas-frame dark-arena">
+                <canvas id="stage-canvas" width="156" height="156" aria-label="精灵动画预览"></canvas>
+                <div id="effect-wrap" class="effect-box" hidden>
+                  <span class="effect-label">第 6 列独立特效</span>
+                  <canvas id="effect-canvas" width="104" height="104" aria-label="独立特效预览"></canvas>
+                </div>
+              </div>
+              <div id="stage-meta" class="stage-meta"></div>
+            </div>
+          </section>
+
+          <section class="panel timeline-panel">
+            <div class="panel-head">
+              <h2>工序步骤时间线</h2>
+              <span id="run-elapsed" class="panel-hint"></span>
+            </div>
+            <ol id="step-tabs" class="step-tabs"></ol>
+          </section>
+
+          <section id="step-inspector" class="panel inspector-panel" hidden>
+            <div class="panel-head">
+              <div>
+                <h3 id="step-title">—</h3>
+                <p id="step-meta" class="panel-hint"></p>
+              </div>
+              <span id="step-badge" class="status-pill">—</span>
+            </div>
+            <div id="step-content" class="inspector-body"></div>
+          </section>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

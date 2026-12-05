@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>战斗形态测试台 · 神奇的女巫</title>
+  <link rel="stylesheet" href="/combat.css">
+  <script src="/combat.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="bar">
+      <a class="brand" href="/combat">神奇的女巫 <span>创作工具</span></a>
+      <nav aria-label="测试台">
+        <a href="http://127.0.0.1:8766/">精灵测试台 ↗</a>
+        <a href="/workshop">工坊生成台</a>
+        <a href="/combat" aria-current="page">战斗形态（问女巫）</a>
+        <a href="/">服务设置</a>
+      </nav>
+    </div>
+  </header>
+  <main>
+    <header class="intro">
+      <div>
+        <h1>战斗形态测试台</h1>
+        <p>对照每一步的提示词、参考图、模型原始回复和游戏可用的结果。</p>
+      </div>
+      <span id="service-status" class="badge" role="status">连接服务中</span>
+    </header>
+    <div class="workspace">
+      <aside aria-label="生成与记录">
+        <section class="card setup">
+          <h2>生成形态</h2>
+          <form id="generate-form">
+            <label for="description">输入给黑米粥的话</label>
+            <textarea id="description" required maxlength="240" rows="3" spellcheck="false" placeholder="描述你想变成的形态，也可以写下技能要求"></textarea>
+            <div style="display:flex;gap:10px;align-items:center;margin:8px 0 6px;">
+              <label for="skill-point-limit" style="margin:0;white-space:nowrap;">技能点上限</label>
+              <input id="skill-point-limit" type="number" min="50" max="2000" step="10" value="200" style="width:82px;padding:4px 6px;">
+              <label style="margin:0;display:flex;align-items:center;gap:4px;white-space:nowrap;font-weight:normal;">
+                <input id="free-mode" type="checkbox"> 自由模式
+              </label>
+            </div>
+            <dl class="models">
+              <div><dt>设计与视觉</dt><dd id="planner">—</dd></div>
+              <div><dt>绘图</dt><dd id="drawing">—</dd></div>
+            </dl>
+            <button id="generate" class="primary" type="submit" disabled>用真实模型生成</button>
+            <p class="hint billing">调用已配置的模型，会使用对应额度。</p>
+            <button type="button" id="demo" class="secondary" disabled>加载双技能离线演示</button>
+            <p id="form-error" class="error" role="status" hidden></p>
+          </form>
+        </section>
+        <section class="card history">
+          <div class="section-heading"><h2>测试记录</h2><button type="button" id="refresh" class="quiet">刷新</button></div>
+          <p id="history-empty" class="hint">游戏内和网页里的新生成任务都会出现在这里。</p>
+          <ol id="history" class="history-list"></ol>
+        </section>
+      </aside>
+      <section class="card run" aria-labelledby="run-title">
+        <header class="run-head">
+          <div>
+            <div id="run-meta" class="hint">准备就绪</div>
+            <h2 id="run-title">生成拆解</h2>
+          </div>
+          <button id="resume-design" class="quiet-button" type="button" hidden>复用角色图重试</button>
+          <a id="download" class="quiet-button" hidden>下载形态包</a>
+        </header>
+        <p id="run-error" class="error run-error" role="status" hidden></p>
+        <div id="empty-view" class="empty">
+          <div class="empty-flow" aria-label="生成流程"><span>准备角色描述</span><span>选战斗标签</span><span>设计技能与数值</span><span>实战输出验收</span><span>绘制动作与特效</span><span>打包形态</span></div>
+          <p>选一条测试记录，或加载离线演示查看完整流程。</p>
+        </div>
+        <div id="trace" class="trace" hidden>
+          <ol id="steps" class="steps" aria-label="执行步骤"></ol>
+          <article id="inspector" class="inspector" aria-label="步骤详情"></article>
+        </div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

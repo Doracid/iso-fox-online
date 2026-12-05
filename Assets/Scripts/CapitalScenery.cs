@@ -1,0 +1,317 @@
+using UnityEngine;
+
+internal static partial class CapitalScenery
+{
+    private static readonly Color Basalt = new Color32(59, 79, 78, 255);
+    private static readonly Color Slate = new Color32(92, 110, 104, 255);
+    private static readonly Color Timber = new Color32(84, 54, 39, 255);
+    private static readonly Color Bronze = new Color32(167, 124, 68, 255);
+    private static readonly Color Amber = new Color32(249, 186, 94, 255);
+    private static readonly Color Marble = new Color32(210, 199, 172, 255);
+    private static readonly Color Moss = new Color32(77, 102, 69, 255);
+    private static readonly Color Water = new Color32(65, 125, 123, 255);
+    private const int RoadsideAddressBase = 400, ShopAddressBase = 53;
+
+    private static int DistrictAddress(int district, int plot) => district * (CapitalLayout.PlotsPerAxis * CapitalLayout.PlotsPerAxis) + plot;
+    private static int DistrictBusiness(int district, int plot) => plot == 1 && district % 4 == 1 ? 4 : 0;
+    private static int RoadsideBusiness(int plot, bool onBoulevard) => onBoulevard && plot % 3 != 0 ? 1 + plot % 4 : 0;
+
+    internal static void AddColliders(GameObject root, PhysicsMaterial2D material)
+    {
+        for (int i = 0; i < CapitalLayout.Districts.Length; i++)
+        {
+            Rect[] homes = CapitalLayout.Districts[i].Homes;
+            for (int j = 0; j < homes.Length; j++)
+                Home(homes[j], DistrictAddress(i, j), DistrictBusiness(i, j), Vector2.down);
+            foreach (var (area, _) in CourtyardFlowerBeds(i)) Box(area);
+        }
+        for (int i = 0; i < CapitalLayout.RoadsideHomes.Length; i++)
+        {
+            var home = CapitalLayout.RoadsideHomes[i];
+            Home(home.Footprint, RoadsideAddressBase + i, RoadsideBusiness(i, home.OnBoulevard), home.Front);
+        }
+        for (int i = 0; i < CapitalLayout.Shops.Length; i++)
+            Home(CapitalLayout.Shops[i], ShopAddressBase + i, i + 1, Vector2.down);
+        foreach (var (area, _) in LandmarkFlowerBeds()) Box(area);
+        Box(CapitalLayout.Temple);
+        Box(CapitalLayout.TempleSteps);
+        Box(CapitalLayout.Library);
+        Box(CapitalLayout.LibrarySteps);
+        CapitalStatues.AddColliders(root, material);
+        foreach (Vector2 outward in CapitalLayout.GateDirections)
+        {
+            Box(CapitalLayout.GatePier(outward, -1));
+            Box(CapitalLayout.GatePier(outward, 1));
+        }
+
+        Circle(Vector2.zero, CapitalLayout.WellRadius);
+        foreach (Vector2 lamp in CityLanterns()) Circle(lamp, LampBaseRadius);
+        foreach (Vector2 basin in ParkBasins()) Circle(basin, ParkBasinRadius * ParkBasinRim);
+        foreach (var (point, scale, _, _) in CityTrees())
+            if (CapitalLayout.Field.Contains(point)) Circle(point, TrunkRadius * scale);
+
+        void Circle(Vector2 point, float radius)
+        {
+            var collider = root.AddComponent<CircleCollider2D>();
+            collider.offset = point;
+            collider.radius = radius;
+            collider.sharedMaterial = material;
+        }
+
+        void Home(Rect footprint, int index, int business, Vector2 front)
+        {
+            Box(footprint);
+            if (HouseFrontPlanter(HouseFacingDown(footprint, front), index, business) is not Rect planter) return;
+            Vector2 offset = planter.center - footprint.center;
+            Vector2 center = footprint.center + CapitalLayout.Across(front) * offset.x - front * offset.y;
+            Box(front.x == 0f ? CapitalLayout.Centered(center, planter.width, planter.height)
+                : CapitalLayout.Centered(center, planter.height, planter.width));
+        }
+
+        void Box(Rect area)
+        {
+            var collider = root.AddComponent<BoxCollider2D>();
+            collider.offset = area.center;
+            collider.size = area.size;
+            collider.sharedMaterial = material;
+        }
+    }
+
+    internal static void Build(MapGeometry floor, MapGeometry structures, MapGeometry shadows)
+    {
+        float half = CapitalLayout.CityHalfWidth + 2f;
+        float backdrop = CapitalLayout.Field.width * 4.5f;
+        floor.Tile(CapitalLayout.Centered(Vector2.zero, backdrop, backdrop), .12f, new Color32(57, 81, 66, 255));
+        floor.Tile(CapitalLayout.Centered(Vector2.zero, half * 2f, half * 2f), .095f, new Color32(93, 104, 76, 255));
+
+        foreach (Rect road in CapitalLayout.Avenues)
+            Pave(floor, road, road.width > road.height ? .069f : .058f, Slate, 1.08f);
+        foreach (Rect road in CapitalLayout.Boulevards)
+            Pave(floor, road, road.width > road.height ? .044f : .039f, Color.Lerp(Slate, Marble, .21f), 1.17f);
+
+        for (int i = 0; i < CapitalLayout.RoadsideHomes.Length; i++)
+        {
+            var home = CapitalLayout.RoadsideHomes[i];
+            Pave(floor, home.Walkway, .054f, Slate, .73f);
+            int shop = RoadsideBusiness(i, home.OnBoulevard);
+            House(structures, shadows, home.Footprint, RoadsideAddressBase + i, shop, home.Front, home.OnBoulevard);
+            if (i > 0 && home.OnBoulevard == CapitalLayout.RoadsideHomes[i - 1].OnBoulevard)
+                PaveRoadsideAlley(floor, CapitalLayout.RoadsideHomes[i - 1].Footprint, home.Footprint);
+        }
+
+        for (int i = 0; i < CapitalLayout.Shops.Length; i++)
+        {
+            Rect shop = CapitalLayout.Shops[i];
+            Pave(floor, CapitalLayout.Centered(shop.center + Vector2.down * .55f, shop.width + 2.2f, shop.height + 2.6f),
+                .05f, Slate, .84f);
+            House(structures, shadows, shop, ShopAddressBase + i, i + 1);
+        }
+
+        Pave(floor, CapitalLayout.Centered(CapitalLayout.Cottage + Vector2.left * .37f, 5.9f, 4.8f), .049f, Slate, .82f);
+        WitchCottage(structures, shadows);
+        CityLibrary(floor, structures, shadows);
+        Plaza(floor, structures, shadows);
+        Sanctuary(floor, structures, shadows);
+        for (int i = 0; i < CapitalLayout.GateDirections.Length; i++)
+            OuterGate(structures, shadows, CapitalLayout.GateDirections[i], i);
+
+        for (int i = 0; i < CapitalLayout.Parks.Length; i++)
+            Park(floor, structures, CapitalLayout.Parks[i], i);
+        foreach (var (area, seed) in LandmarkFlowerBeds()) FlowerBed(structures, area, seed);
+        BoulevardVerges(floor);
+        foreach (var (point, scale, seed, perimeter) in CityTrees()) Tree(structures, shadows, point, scale, seed, perimeter);
+        foreach (Vector2 lamp in CityLanterns()) Lantern(structures, shadows, lamp);
+        foreach (Vector2 basin in ParkBasins()) Well(structures, shadows, basin, ParkBasinRadius, .42f);
+    }
+
+    private static float BoulevardStart(Vector2 outward) => outward == Vector2.up ? 28.2f : 16.8f;
+
+    private static void BoulevardVerges(MapGeometry floor)
+    {
+        for (int direction = 0; direction < CapitalLayout.GateDirections.Length; direction++)
+        {
+            Vector2 outward = CapitalLayout.GateDirections[direction];
+            Vector2 across = CapitalLayout.Across(outward);
+            float start = BoulevardStart(outward);
+            float end = CapitalLayout.CityHalfWidth - 1.4f;
+            for (int side = -1; side <= 1; side += 2)
+            {
+                Vector2 sidewalk = outward * ((start + end) * .5f) + across * (side * 5.72f);
+                Rect strip = outward.x == 0f ? CapitalLayout.Centered(sidewalk, 1.68f, end - start)
+                    : CapitalLayout.Centered(sidewalk, end - start, 1.68f);
+                Pave(floor, strip, .053f, Slate, .84f);
+
+                float backEnd = CapitalLayout.CityHalfWidth - 19f;
+                float backStart = Mathf.Max(start, 20.5f);
+                Vector2 lane = outward * ((backStart + backEnd) * .5f) + across * (side * 11f);
+                Rect backLane = outward.x == 0f ? CapitalLayout.Centered(lane, 1.20f, backEnd - backStart)
+                    : CapitalLayout.Centered(lane, backEnd - backStart, 1.20f);
+                Pave(floor, backLane, .057f, Slate, .72f);
+            }
+        }
+    }
+
+    internal static void BuildDistrict(MapGeometry floor, MapGeometry structures, MapGeometry shadows, int index)
+    {
+        var district = CapitalLayout.Districts[index];
+        Color earth = Color.Lerp(Moss, Slate, .28f + Pattern(index + 43) * .43f);
+        float halfBlock = CapitalLayout.HouseSpacing * .5f;
+        for (int side = -1; side <= 1; side += 2)
+        {
+            Vector2 center = district.Area.center;
+            Pave(floor, CapitalLayout.Centered(center + Vector2.right * (halfBlock * side), CapitalLayout.AlleyWidth, district.Area.height),
+                .066f, earth, .69f);
+            Pave(floor, CapitalLayout.Centered(center + Vector2.up * (halfBlock * side), district.Area.width, CapitalLayout.AlleyWidth),
+                .061f, earth, .69f);
+        }
+
+        for (int i = 0; i < district.Homes.Length; i++)
+        {
+            int address = DistrictAddress(index, i);
+            Rect home = district.Homes[i];
+            Rect threshold = CapitalLayout.Centered(home.center + Vector2.down * .92f, home.width + .32f, home.height + .7f);
+            Pave(floor, threshold, .077f, earth, .72f);
+            House(structures, shadows, home, address, DistrictBusiness(index, i));
+        }
+
+        if (district.Commons.width > 0f)
+        {
+            Rect commons = district.Commons;
+            Vector2 center = commons.center;
+            float connection = CapitalLayout.HouseSpacing + CapitalLayout.AlleyWidth;
+            Pave(floor, CapitalLayout.Centered(center, connection, CapitalLayout.AlleyWidth), .056f, Slate, .66f);
+            Pave(floor, CapitalLayout.Centered(center, CapitalLayout.AlleyWidth, connection), .052f, Slate, .66f);
+            Color stone = Color.Lerp(Slate, Marble, .26f);
+            if (district.Green)
+            {
+                floor.Tile(commons, .047f, Moss);
+                Pave(floor, CapitalLayout.Centered(center, commons.width, CapitalLayout.AlleyWidth), .041f, stone, .65f);
+                Pave(floor, CapitalLayout.Centered(center, CapitalLayout.AlleyWidth, commons.height), .036f, stone, .65f);
+                foreach (var (area, seed) in CourtyardFlowerBeds(index)) FlowerBed(structures, area, seed);
+            }
+            else
+            {
+                floor.Tile(commons, .047f, Marble * .82f);
+                Rect slab = CapitalLayout.Centered(center, commons.width - .29f, commons.height - .29f);
+                Pave(floor, slab, .042f, stone, .57f);
+            }
+            if (CapitalLayout.CourtyardActivity(index) == CapitalLayout.Activity.Trial) PracticeMarker(floor, center);
+        }
+    }
+
+    private static void PaveRoadsideAlley(MapGeometry floor, Rect first, Rect second)
+    {
+        Vector2 delta = second.center - first.center;
+        bool alongX = Mathf.Abs(second.center.x) > Mathf.Abs(second.center.y);
+        float along = alongX ? Mathf.Abs(delta.x) : Mathf.Abs(delta.y);
+        float across = alongX ? Mathf.Abs(delta.y) : Mathf.Abs(delta.x);
+        if (along > 7.4f || along < 4f || across > .4f) return;
+
+        Vector2 between = (first.center + second.center) * .5f;
+        float depth = Mathf.Abs(alongX ? between.y : between.x) < 10f ? 5.6f : 5.44f;
+        Rect alley = alongX ? CapitalLayout.Centered(between, 1.09f, depth)
+            : CapitalLayout.Centered(between, depth, 1.09f);
+        Pave(floor, alley, .051f, Slate, .72f);
+    }
+
+    private static void PracticeMarker(MapGeometry floor, Vector2 point)
+    {
+        Color stone = Color.Lerp(Slate, Basalt, .38f);
+        Color inlay = Color.Lerp(Water, Marble, .37f);
+        Band(floor, point, 0f, 1.02f, -.013f, stone, 32);
+        Band(floor, point, .84f, 1f, -.01f, inlay, 32);
+        Band(floor, point, .44f, .49f, -.009f, inlay, 32);
+        floor.Quad(At(point + Vector2.left * .34f, -.007f), At(point + Vector2.up * .34f, -.007f),
+            At(point + Vector2.right * .34f, -.007f), At(point + Vector2.down * .34f, -.007f), Marble);
+    }
+
+    private static void Plaza(MapGeometry floor, MapGeometry structures, MapGeometry shadows)
+    {
+        float outer = CapitalLayout.PlazaRadius;
+        Band(floor, Vector2.zero, 0f, outer, -.035f, Basalt, 96);
+        for (int row = 0; row < 15; row++)
+        {
+            float inner = row * .785f;
+            int pieces = Mathf.Max(12, (row + 1) * 6);
+            for (int i = 0; i < pieces; i++)
+            {
+                float start = (i + (row % 2) * .5f) * Mathf.PI * 2f / pieces;
+                float end = start + Mathf.PI * 2f / pieces;
+                float gap = .014f / Mathf.Max(.45f, inner);
+                Color stone = Color.Lerp(Slate, Marble, .13f + Pattern(i + row * 113) * .28f);
+                floor.Quad(Polar(Vector2.zero, inner + .017f, start + gap, -.029f),
+                    Polar(Vector2.zero, inner + .017f, end - gap, -.029f),
+                    Polar(Vector2.zero, inner + .769f, end - gap, -.029f),
+                    Polar(Vector2.zero, inner + .769f, start + gap, -.029f), stone);
+            }
+        }
+        Band(floor, Vector2.zero, 11.67f, 11.91f, -.023f, Marble, 96);
+        Band(floor, Vector2.zero, 10.91f, 10.99f, -.022f, Bronze, 96);
+        Band(floor, Vector2.zero, 6.18f, 6.32f, -.022f, Marble, 80);
+        Band(floor, Vector2.zero, 2.65f, 2.75f, -.022f, Bronze, 64);
+        for (int i = 0; i < 8; i++)
+        {
+            float angle = i * Mathf.PI / 4f;
+            floor.Quad(Polar(Vector2.zero, 2.75f, angle - .043f, -.02f),
+                Polar(Vector2.zero, 11.65f, angle - .012f, -.02f),
+                Polar(Vector2.zero, 11.65f, angle + .012f, -.02f),
+                Polar(Vector2.zero, 2.75f, angle + .043f, -.02f), Color.Lerp(Bronze, Marble, .38f));
+        }
+
+        PlazaWell(structures, shadows);
+        CapitalStatues.CastShadows(shadows);
+    }
+
+    private static void Park(MapGeometry floor, MapGeometry structures, Rect area, int index)
+    {
+        Pave(floor, area, .043f, Slate, .82f);
+        Rect grass = CapitalLayout.Centered(area.center, area.width - .64f, area.height - .6f);
+        floor.Tile(grass, .038f, Color.Lerp(Moss, new Color32(119, 130, 67, 255), index * .11f));
+        Pave(floor, CapitalLayout.Centered(area.center, 1.2f + index * .1f, grass.height), .035f, Slate, .78f);
+        Pave(floor, CapitalLayout.Centered(area.center, grass.width, 1.15f), .034f, Slate, .78f);
+
+        if (index % 2 != 0)
+        {
+            Vector2 bench = area.center + Vector2.up * 1.3f;
+            Block(structures, bench + Vector2.left * .58f, .17f, .45f, 0f, .36f, Basalt);
+            Block(structures, bench + Vector2.right * .58f, .17f, .45f, 0f, .36f, Basalt);
+            Block(structures, bench, 1.46f, .52f, .35f, .46f, Timber);
+            Block(structures, bench + Vector2.up * .25f, 1.46f, .12f, .46f, .79f, Timber);
+        }
+    }
+
+    private static void Pave(MapGeometry mesh, Rect area, float z, Color stone, float size)
+    {
+        mesh.Tile(area, z, Color.Lerp(Basalt, stone, .36f));
+        int row = 0;
+        for (float y = area.yMin; y < area.yMax - .031f; y += size * .69f, row++)
+        for (float x = area.xMin - (row % 2) * size * .5f; x < area.xMax - .031f; x += size)
+        {
+            float left = Mathf.Max(x, area.xMin) + .014f, right = Mathf.Min(x + size, area.xMax) - .014f;
+            if (right <= left) continue;
+            Rect tile = Rect.MinMaxRect(left, y + .014f, right, Mathf.Min(y + size * .69f, area.yMax) - .014f);
+            int key = Mathf.FloorToInt(x * 47 + y * 113);
+            mesh.Tile(tile, z - .003f, Color.Lerp(stone * .83f, stone * 1.10f, Pattern(key)));
+        }
+    }
+
+    private static void Band(MapGeometry mesh, Vector2 center, float inner, float outer, float height, Color color, int count)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            float a = i * Mathf.PI * 2f / count, b = (i + 1) * Mathf.PI * 2f / count;
+            if (inner <= 0f)
+                mesh.Triangle(At(center, height), Polar(center, outer, a, height), Polar(center, outer, b, height), color);
+            else
+                mesh.Quad(Polar(center, inner, a, height), Polar(center, outer, a, height),
+                    Polar(center, outer, b, height), Polar(center, inner, b, height), color);
+        }
+    }
+
+    private static Vector3 At(Vector2 p, float h) => new(p.x, p.y, -h);
+
+    private static Vector3 Polar(Vector2 center, float radius, float angle, float h)
+        => At(center + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * radius, h);
+
+    private static float Pattern(int index) => ((uint)index * 2654435761u >> 24) / 255f;
+}

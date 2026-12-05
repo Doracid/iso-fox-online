@@ -1,0 +1,131 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 944f4bb13749435ca91b056e119d47a6, type: 3}
+  m_Name: GameAudioBank
+  m_EditorClassIdentifier:
+  entries:
+  - id: SFX/Attack/Melee_Swing_01
+    clip: {fileID: 8300000, guid: ef22f6cde3bf45fe93700ea74c638b4a, type: 3}
+  - id: SFX/Attack/Melee_Heavy_01
+    clip: {fileID: 8300000, guid: 796fb32bd19b41ecb4dfa7cb16f06467, type: 3}
+  - id: SFX/Impact/Hit_Light_01
+    clip: {fileID: 8300000, guid: 4d725c0668f04d96a6194969cb32da98, type: 3}
+  - id: SFX/Impact/Hit_Heavy_01
+    clip: {fileID: 8300000, guid: 57b8174f735b475f9badc24f552c0ba1, type: 3}
+  - id: SFX/Attack/Ranged_Fire_01
+    clip: {fileID: 8300000, guid: e9371c80d00d4d279f8d62e284e9fe7a, type: 3}
+  - id: SFX/Attack/Melee_Swing_02
+    clip: {fileID: 8300000, guid: b28dc03c738a4ab78316f2b355482725, type: 3}
+  - id: SFX/Attack/Melee_Heavy_02
+    clip: {fileID: 8300000, guid: 687793c8013e4cfe835a796ae9ce23c0, type: 3}
+  - id: SFX/Impact/Hit_Light_02
+    clip: {fileID: 8300000, guid: b9eae0b7ee65482bba824e16cc00de32, type: 3}
+  - id: SFX/Impact/Hit_Heavy_02
+    clip: {fileID: 8300000, guid: 8b23ea8593704f6d97d13b3f7c3e2845, type: 3}
+  - id: SFX/Attack/Ranged_Fire_02
+    clip: {fileID: 8300000, guid: 6a26612ba95b4612b8fda58cec1c9b48, type: 3}
+  - id: SFX/Attack/Melee_Swing_03
+    clip: {fileID: 8300000, guid: 6ad0fdbea6d24fa9ac1a358fdc2d147e, type: 3}
+  - id: SFX/Attack/Melee_Heavy_03
+    clip: {fileID: 8300000, guid: 516292d6ffac4affbd338ff1c6a538ce, type: 3}
+  - id: SFX/Impact/Hit_Light_03
+    clip: {fileID: 8300000, guid: 1ea745d7d3d843e0aca21caafae2c0b8, type: 3}
+  - id: SFX/Impact/Hit_Heavy_03
+    clip: {fileID: 8300000, guid: a34c3014103c43c3af70316b5856bdb5, type: 3}
+  - id: SFX/Attack/Ranged_Fire_03
+    clip: {fileID: 8300000, guid: 1a8260478f884821b3808b3cfeeac23f, type: 3}
+  - id: SFX/Impact/Projectile_Hit
+    clip: {fileID: 8300000, guid: a967f27e747f4f3aa59a4c15a5d9a5c7, type: 3}
+  - id: SFX/Player/Player_Hurt
+    clip: {fileID: 8300000, guid: 2ab46f979365424d9425eff8b34ad955, type: 3}
+  - id: SFX/Player/Dash
+    clip: {fileID: 8300000, guid: d4c02eb7d1054d4996f047f603944507, type: 3}
+  - id: SFX/Player/Heal_Pickup
+    clip: {fileID: 8300000, guid: 80332e10af3b41e3a42e25b0f875f5ee, type: 3}
+  - id: SFX/Player/MoveSpeed_Pickup
+    clip: {fileID: 8300000, guid: d9d4b12d1b2c4d32958c6ad08ab0c456, type: 3}
+  - id: SFX/Player/Damage_Pickup
+    clip: {fileID: 8300000, guid: e7f7cfb851c3443dbd9ae35408706af1, type: 3}
+  - id: SFX/Player/AttackSpeed_Pickup
+    clip: {fileID: 8300000, guid: f96ec439ade94695be12ddae36cb1d53, type: 3}
+  - id: SFX/Player/Shield_Gain
+    clip: {fileID: 8300000, guid: cca10c8a0f3343a5aeaf8ea9b3588368, type: 3}
+  - id: SFX/Player/Shield_Break
+    clip: {fileID: 8300000, guid: 0bb97a45350941c094519a2f12da856c, type: 3}
+  - id: SFX/Player/Death
+    clip: {fileID: 8300000, guid: 6b232693bfb54d1a84cb9e5780036ca5, type: 3}
+  - id: SFX/Skills/Root_Apply
+    clip: {fileID: 8300000, guid: 50cb148c3bc345118d9509ef93853f44, type: 3}
+  - id: SFX/Skills/Area_Spawn
+    clip: {fileID: 8300000, guid: 4fb64bc33176452aa7ff28956b635c87, type: 3}
+  - id: SFX/Skills/Wave_Expand
+    clip: {fileID: 8300000, guid: 0815bb54964e498288da06b467b72478, type: 3}
+  - id: SFX/Skills/Explosion
+    clip: {fileID: 8300000, guid: 6abb3d02bddd4f4a837884b597b706d0, type: 3}
+  - id: SFX/Skills/DamageOverTime_Tick
+    clip: {fileID: 8300000, guid: 235883dc636a448891751eb9e1bf37c3, type: 3}
+  - id: SFX/Skills/Blink
+    clip: {fileID: 8300000, guid: 199e72de63ae4d9f9f1793c8aa6d8634, type: 3}
+  - id: SFX/Skills/Swap
+    clip: {fileID: 8300000, guid: d6bef610ad114c2fa445d910e1919c2f, type: 3}
+  - id: SFX/Skills/Enhance
+    clip: {fileID: 8300000, guid: 86f945b517fa4171ab138ef8309c2ca9, type: 3}
+  - id: SFX/Skills/Status_Apply
+    clip: {fileID: 8300000, guid: 4e8867d31ddf413685a2d05205d20cad, type: 3}
+  - id: SFX/Skills/Trap_Set
+    clip: {fileID: 8300000, guid: 837532f2d1c749d88c88d0cc25309041, type: 3}
+  - id: SFX/Skills/Pull_Wind
+    clip: {fileID: 8300000, guid: a381d61d7fa147968c11a2872578e205, type: 3}
+  - id: SFX/Skills/Pull_Tug
+    clip: {fileID: 8300000, guid: aa5f5621a86b439aba2efaa731692552, type: 3}
+  - id: SFX/Skills/Cleanse
+    clip: {fileID: 8300000, guid: e936605fc1bc4dbda9e4b42dd9ff20cd, type: 3}
+  - id: SFX/Skills/Cripple_Apply
+    clip: {fileID: 8300000, guid: a1c9e4b2d7f0483a91e5c2b8f4d60123, type: 3}
+  - id: SFX/Skills/Bomb_Attach
+    clip: {fileID: 8300000, guid: b2d8f5c3e8a1494ba2f6d3c9a5e71234, type: 3}
+  - id: SFX/Skills/Bomb_Explode
+    clip: {fileID: 8300000, guid: c3e7a6d4f9b24a5cb3a7e4dab6f82345, type: 3}
+  - id: SFX/Skills/Drain_Leech
+    clip: {fileID: 8300000, guid: d4f6b7e5a0c34b6dc4b8f5ebc7a93456, type: 3}
+  - id: SFX/Skills/Recall_Mark
+    clip: {fileID: 8300000, guid: e5a5c8f6b1d44c7ed5c9a6fcd8ba4567, type: 3}
+  - id: SFX/Skills/Recall_Return
+    clip: {fileID: 8300000, guid: f6b4d9a7c2e54d8fe6dab7ade9cb5678, type: 3}
+  - id: SFX/Skills/Pact_Blood
+    clip: {fileID: 8300000, guid: 11a2b3c4d5e64f708192a3b4c5d6e7f1, type: 3}
+  - id: SFX/Skills/Pact_Backlash
+    clip: {fileID: 8300000, guid: 22b3c4d5e6f7408192a3b4c5d6e7f802, type: 3}
+  - id: SFX/Skills/Pact_Vulnerable
+    clip: {fileID: 8300000, guid: 33c4d5e6f7084192a3b4c5d6e7f80913, type: 3}
+  - id: SFX/Skills/Pact_FriendlyFire
+    clip: {fileID: 8300000, guid: 44d5e6f7081942a3b4c5d6e7f8091a24, type: 3}
+  - id: SFX/UI/UI_Click
+    clip: {fileID: 8300000, guid: 20c72f716b67482484ed89ca4d25ad4f, type: 3}
+  - id: SFX/UI/UI_Confirm
+    clip: {fileID: 8300000, guid: 76dcc7402bc84175a7c742c40801016e, type: 3}
+  - id: SFX/UI/UI_Error
+    clip: {fileID: 8300000, guid: 673b96468667410aa3413ea035b0db59, type: 3}
+  - id: SFX/UI/Ready_Left
+    clip: {fileID: 8300000, guid: 61df63ff2e5849aba457dd998df09bc7, type: 3}
+  - id: SFX/UI/Ready_Right
+    clip: {fileID: 8300000, guid: 479246dd563a4bc88d801a8d13857a29, type: 3}
+  - id: SFX/UI/Match_Victory
+    clip: {fileID: 8300000, guid: 2c7dde4020cf44c0b6703ae957fd336f, type: 3}
+  - id: SFX/UI/Match_Defeat
+    clip: {fileID: 8300000, guid: a82ab8a16f5648c4bd7311db554f374e, type: 3}
+  - id: Music/Lobby_Loop
+    clip: {fileID: 8300000, guid: fb383bfa3e7148ec93810f956b01172c, type: 3}
+  - id: Music/Battle_Loop
+    clip: {fileID: 8300000, guid: 0dc9b2c3b5b34371bb601cc1996cffbc, type: 3}
+  - id: Music/Tension_Loop
+    clip: {fileID: 8300000, guid: 901706c03a244fc3abf7684cbd978d7b, type: 3}
