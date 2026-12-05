@@ -80,9 +80,9 @@ public sealed partial class NetworkFox
             GenerationErrorRpc(sequence, FormLockNotice);
             return;
         }
-        if (!fromWorkshop && !HasMageTurn(turn))
+        if (fromWorkshop || InMatchArena || CapitalScenery.NearShop(body.position) != 5)
         {
-            GenerationErrorRpc(sequence, "请走到女巫身边，等她和你对话后再提交。");
+            GenerationErrorRpc(sequence, "请到教堂找黑米粥委托变身；不再接受手动属性蓝图。");
             return;
         }
         string raw = description.ToString();
@@ -122,7 +122,6 @@ public sealed partial class NetworkFox
         else
         {
             StartTransformation();
-            AddChatMessage(prompt);
             GenerationProgressRpc(sequence, MageWaiting.ToString());
         }
         StartCoroutine(GenerateForOwner(sequence, prompt, fromWorkshop));

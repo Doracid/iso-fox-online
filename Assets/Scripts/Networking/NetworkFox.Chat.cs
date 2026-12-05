@@ -90,9 +90,12 @@ public sealed partial class NetworkFox
         {
             if (Time.frameCount == chatClosedFrame || !Application.isFocused || !(Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)))
                 return;
-            if (workshop != null && (workshop.TryEnterCottage() || workshop.WaitingAtCottageDoor))
-                return;
 
+            if (market != null && nearbyShop != 0)
+            {
+                market.Show(nearbyShop, NetworkManager.ServerTime.Time);
+                return;
+            }
             chatEditing = true;
             editingMageTurn = workshop != null ? MageTurn : 0;
             chat.BeginEdit(editingMageTurn != 0 ? GenerationDescriptionLimit : ChatInputField.Limit);

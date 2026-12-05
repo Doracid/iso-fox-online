@@ -30,8 +30,7 @@ public sealed class OverworldMap : MonoBehaviour
 
         if (cottageFootprint != null)
         {
-            cottageFootprint.transform.position = CapitalLayout.Cottage;
-            cottageFootprint.size = CapitalLayout.CottageFootprint.size;
+            cottageFootprint.gameObject.SetActive(false);
         }
         if (boundary != null)
         {

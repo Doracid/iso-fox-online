@@ -38,6 +38,7 @@ public sealed class FoxAnimator : MonoBehaviour
     private bool holdingClawPose;
     internal Quaternion ArtRotation => artwork.transform.rotation;
     internal SpriteRenderer Artwork => artwork;
+    internal FormAtlas ShopForm => form;
 
     internal void SetBodyVisible(bool visible)
     {

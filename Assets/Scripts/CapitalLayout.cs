@@ -73,35 +73,33 @@ internal static class CapitalLayout
         Centered(new(11f, 12.7f), 3.4f, 3.5f)
     };
 
-    internal static readonly (Rect Area, Rect[] Homes, Rect Commons, bool Green)[] Districts = BuildDistricts();
-    internal static readonly (Rect Footprint, Rect Walkway, Vector2 Front, bool OnBoulevard)[] RoadsideHomes = BuildRoadsideHomes();
-
-    // District rows and columns start at the south-west corner. Other plazas have no assigned activity.
-    private static readonly (int District, Activity Mode)[] ActivityPlazas =
+    // Stable entrance slots; append new ones rather than renumbering return links.
+    internal const int TrialEntrance = 0, ArenaEntrance = 1;
+    internal const float EntranceRadius = 3.15f;
+    internal static readonly (Vector2 Center, Activity Mode)[] Entrances =
     {
-        (2 * DistrictsPerAxis + 3, Activity.Arena)
+        (new(-6.55f, -26f), Activity.Trial), (new(28f, 6.55f), Activity.Arena),
+        (new(-29f, 6.55f), Activity.None), (new(6.55f, 42f), Activity.None),
+        (new(46f, -6.55f), Activity.None)
     };
 
-    internal static Activity CourtyardActivity(int district)
+    internal static bool InsideEntrance(int slot, Vector2 position)
+        => (position - Entrances[slot].Center).sqrMagnitude <= EntranceRadius * EntranceRadius;
+
+    internal static bool NeedsEntranceClearance(Rect bounds)
     {
-        foreach (var (index, mode) in ActivityPlazas)
-            if (index == district) return mode;
-        return Activity.None;
+        const float radius = EntranceRadius + 1f;
+        foreach (var entrance in Entrances)
+        {
+            Vector2 c = entrance.Center;
+            Vector2 nearest = new(Mathf.Clamp(c.x, bounds.xMin, bounds.xMax), Mathf.Clamp(c.y, bounds.yMin, bounds.yMax));
+            if ((nearest - c).sqrMagnitude <= radius * radius) return true;
+        }
+        return false;
     }
 
-    internal static Rect ActivityArea(Activity activity)
-    {
-        foreach (var (district, mode) in ActivityPlazas)
-            if (mode == activity) return Districts[district].Commons;
-        return default;
-    }
-
-    internal static int CourtyardAt(Vector2 position)
-    {
-        for (int i = 0; i < Districts.Length; i++)
-            if (Districts[i].Commons.Contains(position)) return i;
-        return -1;
-    }
+    internal static readonly (Rect Area, Rect[] Homes, Rect Commons, bool Green)[] Districts = BuildDistricts();
+    internal static readonly (Rect Footprint, Rect Walkway, Vector2 Front, bool OnBoulevard)[] RoadsideHomes = BuildRoadsideHomes();
 
     internal static Rect Centered(Vector2 center, float width, float height)
         => new(center - new Vector2(width, height) * .5f, new Vector2(width, height));
@@ -179,7 +177,7 @@ internal static class CapitalLayout
                     Vector2 nearestPlazaPoint = new(Mathf.Clamp(0f, margin.xMin, margin.xMax), Mathf.Clamp(0f, margin.yMin, margin.yMax));
                     if (nearestPlazaPoint.sqrMagnitude < plazaClearance * plazaClearance
                         || Overlaps(margin, Parks) || Overlaps(margin, Avenues) || Overlaps(margin, Boulevards)
-                        || Overlaps(spacing, Shops) || margin.Overlaps(Practice) || margin.Overlaps(Temple) || margin.Overlaps(TempleSteps)
+                        || NeedsEntranceClearance(spacing) || Overlaps(spacing, Shops) || margin.Overlaps(Practice) || margin.Overlaps(Temple) || margin.Overlaps(TempleSteps)
                         || spacing.Overlaps(CottageFootprint) || occupied.Exists(spacing.Overlaps))
                     {
                         along += .37f;

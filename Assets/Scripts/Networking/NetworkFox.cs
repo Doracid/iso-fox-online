@@ -37,6 +37,10 @@ public sealed partial class NetworkFox : NetworkBehaviour
         foxAnimator = GetComponent<FoxAnimator>();
     }
 
+    private MarketCounter market;
+    internal bool ShopOpen => market?.Open == true;
+    private int nearbyShop;
+
     public override void OnNetworkSpawn()
     {
         ownerMarker.SetActive(IsLocalHuman);
@@ -47,6 +51,12 @@ public sealed partial class NetworkFox : NetworkBehaviour
         OpenShareWorkshop();
         OpenTrialCombat();
         OpenMatchArena();
+        if (IsLocalHuman && GameObject.Find("HUD")?.GetComponent<Canvas>() is Canvas hud)
+        {
+            market = new MarketCounter(hud);
+            market.SetGuest(foxAnimator);
+            market.Commission = text => workshop != null && workshop.GenerateAtMage(0, text);
+        }
     }
 
     public override void OnNetworkDespawn()
@@ -54,6 +64,8 @@ public sealed partial class NetworkFox : NetworkBehaviour
         transformationSparks?.Dispose();
         transformationSparks = null;
         workshopTransforming = false;
+        market?.Dispose();
+        market = null;
         CloseMatchArena();
         CloseNickname();
         CloseChatView();
@@ -69,9 +81,23 @@ public sealed partial class NetworkFox : NetworkBehaviour
 
         if (IsLocalHuman)
         {
-            UpdateCottagePresence();
             UpdateNicknameInput();
-            UpdateChatInput();
+            bool mayShop = !InMatchArena && !IsInTrialZone && !GameAudio.SettingsOpen && !IsTransforming && !NicknameInputActive && !chatEditing && workshop?.IsOpen != true;
+            nearbyShop = mayShop ? CapitalScenery.NearShop(TrialPosition) : 0;
+            bool wasShopping = ShopOpen;
+            if (wasShopping)
+            {
+                if (nearbyShop == 0) market.Close();
+                else if (Application.isFocused)
+                {
+                    market.Walk(PlayerMovement.ReadScreenInput(), Time.unscaledDeltaTime);
+                    if (Input.GetKeyDown(KeyCode.Escape)) market.Back();
+                    else if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)) market.Interact();
+                }
+            }
+            market?.Hint(nearbyShop);
+            market?.Resize();
+            if (!wasShopping) UpdateChatInput();
             bool canMove = Application.isFocused && !chatEditing && !NicknameInputActive && !FormPanelOpen && !GameAudio.SettingsOpen && MayFight;
             if (canMove && Input.GetKeyDown(KeyCode.F) && TryGetPracticeLink(out _, out bool returning))
                 UsePracticeLinkRpc(returning);
@@ -111,7 +137,7 @@ public sealed partial class NetworkFox : NetworkBehaviour
     {
         marker = default;
         returning = false;
-        if (!IsSpawned || IsAiPlayer || InMatchArena || IsInTrialZone || TrialCombatArena.FormArena == null)
+        if (!IsSpawned || IsAiPlayer || InMatchArena || TrialCombatArena.FormArena == null)
             return false;
 
         Vector2 position = TrialPosition;
@@ -122,9 +148,8 @@ public sealed partial class NetworkFox : NetworkBehaviour
             return true;
         }
 
-        int courtyard = CapitalLayout.CourtyardAt(position);
-        if (CapitalLayout.CourtyardActivity(courtyard) != CapitalLayout.Activity.Trial) return false;
-        marker = CapitalLayout.Districts[courtyard].Commons.center;
+        if (!CapitalLayout.InsideEntrance(CapitalLayout.TrialEntrance, position)) return false;
+        marker = CapitalLayout.Entrances[CapitalLayout.TrialEntrance].Center;
         return true;
     }
 
@@ -135,11 +160,11 @@ public sealed partial class NetworkFox : NetworkBehaviour
             || returning != canReturn)
             return;
 
-        int courtyard = returning ? practiceOrigin.Value : CapitalLayout.CourtyardAt(body.position);
-        Vector2 destination = returning ? CapitalLayout.Districts[courtyard].Commons.center : CapitalLayout.PracticeReturn.center;
+        int slot = returning ? practiceOrigin.Value : CapitalLayout.TrialEntrance;
+        Vector2 destination = returning ? CapitalLayout.Entrances[slot].Center : CapitalLayout.PracticeReturn.center;
         if (!TryPracticeLanding(destination, out Vector2 landing)) return;
 
-        practiceOrigin.Value = returning ? -1 : courtyard;
+        practiceOrigin.Value = returning ? -1 : slot;
         pendingInput = Neutral;
         ClearWorkshopPress();
         combatEpoch++;

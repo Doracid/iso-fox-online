@@ -70,8 +70,7 @@ public sealed partial class NetworkFox
     internal bool MageShortcutSpeaking => mageDialogue.Value.ShortcutSpeaking;
     internal bool IsNearMage => IsSpawned && !FormsLocked && TransfigurationMage.CanInteract(body.position);
     internal bool IsTransforming => transforming.Value;
-    internal bool CanQueueForMage => mageProfileReady && IsNearMage
-        && (serverMageTurn != 0 || !HasOngoingMageDialogue);
+    internal bool CanQueueForMage => false; // Replaced by private chapel visits.
 
     internal bool HasMageShortcutDialogue => mageShortcutStartedAt >= 0d;
     private bool HasOngoingMageDialogue => mageIntroStartedAt >= 0d || HasMageShortcutDialogue

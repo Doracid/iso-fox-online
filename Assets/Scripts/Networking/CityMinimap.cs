@@ -25,8 +25,9 @@ internal sealed class CityMinimap : MaskableGraphic
     private static readonly (Vector2 World, Vector2 Label, Color32 Ink, string Chinese, string English)[] Landmarks =
     {
         (CapitalLayout.Library.center, new(51f, -36f), MoonlightHudStyle.Ink, "图书馆", "Library"),
+        (CapitalLayout.Entrances[CapitalLayout.TrialEntrance].Center, new(48f, -90f), Water, "练习场", "Practice"),
         (ArenaMap.Portal, new(174f, -90f), PortalInk, "竞技场", "Arena"),
-        (CapitalLayout.CottageDoor, new(170f, -32f), MoonlightHudStyle.Gold, "魔女小屋", "Cottage")
+        (CapitalScenery.CivicDoor(CapitalLayout.TempleSteps), new(170f, -32f), MoonlightHudStyle.Gold, "教堂", "Chapel")
     };
 
     private static readonly Vector2[] Octagon =
@@ -131,7 +132,6 @@ internal sealed class CityMinimap : MaskableGraphic
         MapRect(mesh, CapitalLayout.LibrarySteps, Stone);
         MapRect(mesh, CapitalLayout.Library, MoonlightHudStyle.Ink);
         MapRect(mesh, CapitalLayout.Temple, MoonlightHudStyle.Ink);
-        MapRect(mesh, CapitalLayout.CottageFootprint, MoonlightHudStyle.Gold);
         MapDisc(mesh, CapitalLayout.PlazaRadius, Path);
         MapDisc(mesh, CapitalLayout.PlazaRadius - 1f, Stone);
         MapDisc(mesh, CapitalLayout.WellRadius + .7f, MoonlightHudStyle.Shadow);
@@ -140,6 +140,11 @@ internal sealed class CityMinimap : MaskableGraphic
             Diamond(mesh, Map(statue), 1.2f, 1.3f, MoonlightHudStyle.Ink);
         foreach (Vector2 outward in CapitalLayout.GateDirections)
             Diamond(mesh, Map(CapitalLayout.GateCenter(outward)), 2.8f, 2f, MoonlightHudStyle.Gold);
+        foreach (var entrance in CapitalLayout.Entrances)
+        {
+            MapDisc(mesh, CapitalLayout.EntranceRadius, Path, entrance.Center);
+            MapDisc(mesh, CapitalLayout.EntranceRadius * .65f, entrance.Mode == CapitalLayout.Activity.None ? Stone : PortalInk, entrance.Center);
+        }
         DrawLandmarks(mesh);
         DrawPlayers(mesh);
     }
@@ -255,11 +260,11 @@ internal sealed class CityMinimap : MaskableGraphic
         Line(mesh, d, a, 1f, tint);
     }
 
-    private void MapDisc(VertexHelper mesh, float radius, Color32 tint)
+    private void MapDisc(VertexHelper mesh, float radius, Color32 tint, Vector2 world = default)
     {
-        Vector2 center = Map(Vector2.zero);
+        Vector2 center = Map(world);
         for (int i = 0; i < Octagon.Length; i++)
-            Triangle(mesh, center, Map(Octagon[i] * radius), Map(Octagon[(i + 1) % Octagon.Length] * radius), tint);
+            Triangle(mesh, center, Map(world + Octagon[i] * radius), Map(world + Octagon[(i + 1) % Octagon.Length] * radius), tint);
     }
 
     private static void Diamond(VertexHelper mesh, Vector2 point, float halfWidth, float halfHeight, Color32 tint)

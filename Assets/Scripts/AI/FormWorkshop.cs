@@ -71,7 +71,6 @@ public sealed partial class FormWorkshop : MonoBehaviour
         Canvas canvas = GameObject.Find("HUD")?.GetComponent<Canvas>();
         if (canvas == null)
             return;
-        mage = new TransfigurationMage(canvas);
         font = canvas.GetComponent<HudLanguage>()?.ChineseFont ?? Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
         root = Rect("AI Forms", canvas.transform, Vector2.zero, Vector2.zero);
         root.anchorMin = Vector2.zero;
@@ -83,10 +82,6 @@ public sealed partial class FormWorkshop : MonoBehaviour
         shortcuts.offsetMin = shortcuts.offsetMax = Vector2.zero;
         shortcuts.gameObject.SetActive(!owner.InMatchArena);
         open = EntryButton("角色库", "C", LibraryShortcutWidth, ShortcutRightInset, Toggle);
-        designer = gameObject.AddComponent<CharacterWorkshop>();
-        designer.Initialize(canvas, font, owner);
-        designerEntry = EntryButton("魔女小屋", "H", 106f,
-            ShortcutRightInset + LibraryShortcutWidth + ShortcutGap, ToggleDesigner);
         CreateSkillBars();
         trialCamera = Camera.main;
         if (trialCamera != null && WhiteboxTrialZone.Active != null)
@@ -116,7 +111,6 @@ public sealed partial class FormWorkshop : MonoBehaviour
         headerTitle.fontStyle = FontStyle.Bold;
 
         shareEntry = FormBrowser.Button(window, font, "分享工坊", new Vector2(108, 32), new Vector2(171, 245), OpenShareWorkshop);
-        editDesign = FormBrowser.Button(window, font, "复制到工坊", new Vector2(108, 32), new Vector2(288, 245), CopyToDesigner);
         FormBrowser.Button(window, font, "关闭", new Vector2(68, 32), new Vector2(382, 245), Toggle);
 
         browser = new FormBrowser(window, font);
@@ -177,7 +171,7 @@ public sealed partial class FormWorkshop : MonoBehaviour
         };
         panel.SetActive(false);
         shareWorkshop = new ShareWorkshopUi(root, font, player);
-        InitializeCottage();
+        InitializeUtilityNotice();
         StartCoroutine(SyncCompletedForms());
         lastFormNotice = player.FormNotice;
         Refresh();
@@ -194,33 +188,22 @@ public sealed partial class FormWorkshop : MonoBehaviour
             generationErrorUntil = 0d;
         UpdateGenerationStatusLabel();
         open.interactable = !formsLocked;
-        designerEntry.interactable = !formsLocked;
-        editDesign.interactable = browser.Selected != null && !formsLocked;
         shareEntry.interactable = CanOpenShareWorkshop;
         if (formsLocked && LibraryOpen)
             CloseLibrary();
         if (formsLocked && ShareOpen)
             shareWorkshop.SetOpen(false);
-        if (!GameAudio.SettingsOpen && !player.NicknameInputActive)
+        if (!GameAudio.SettingsOpen && !player.NicknameInputActive && !player.ShopOpen)
         {
             GameObject selected = EventSystem.current != null ? EventSystem.current.currentSelectedGameObject : null;
             bool typing = player.ChatInputActive || Input.compositionString.Length > 0 ||
                 (selected != null && selected.GetComponentInParent<InputField>()?.isFocused == true);
             if (!typing && !ShareOpen && Input.GetKeyDown(KeyCode.C)) Toggle();
-            else if (!typing && !ShareOpen && (Input.GetKeyDown(KeyCode.H) || Input.GetKeyDown(KeyCode.F3)))
-            {
-                if (shortcutUnlocked || designer.IsOpen) ToggleDesigner();
-                else TryEnterCottage();
-            }
             else if (Input.GetKeyDown(KeyCode.Escape))
             {
                 if (ShareOpen)
                 {
                     if (!shareWorkshop.ClosePicker()) shareWorkshop.SetOpen(false);
-                }
-                else if (designer.IsOpen)
-                {
-                    if (!designer.DismissWireMenu()) designer.SetOpen(false);
                 }
                 else if (LibraryOpen) Toggle();
             }
@@ -241,8 +224,6 @@ public sealed partial class FormWorkshop : MonoBehaviour
         }
         if (busy && Time.unscaledTimeAsDouble >= generationDeadline)
             FinishGeneration(generationSequence, null, "等待房间返回图集超时，请重试。");
-        UpdateCottageStory();
-        UpdateMageDialogue();
         Refresh();
     }
 
@@ -300,7 +281,6 @@ public sealed partial class FormWorkshop : MonoBehaviour
             CloseRename();
             return;
         }
-        designer.SetOpen(false);
         if (LibraryOpen)
             CloseLibrary();
         else
@@ -311,13 +291,6 @@ public sealed partial class FormWorkshop : MonoBehaviour
         }
     }
 
-    private void ToggleDesigner()
-    {
-        if (!shortcutUnlocked || player.FormsLocked || GameAudio.SettingsOpen || HasModal) return;
-        if (LibraryOpen) CloseLibrary();
-        designer.SetOpen(!designer.IsOpen);
-    }
-
     private bool CanOpenShareWorkshop => !player.InMatchArena && !player.FormsLocked && !player.ChatInputActive
         && !player.NicknameInputActive && !GameAudio.SettingsOpen;
 
@@ -326,23 +299,6 @@ public sealed partial class FormWorkshop : MonoBehaviour
         if (!LibraryOpen || HasModal || !CanOpenShareWorkshop) return;
         CloseLibrary();
         shareWorkshop.SetOpen(true);
-    }
-
-    private void CopyToDesigner()
-    {
-        if (!shortcutUnlocked || browser.Selected == null || player.FormsLocked) return;
-        try
-        {
-            var entry = browser.Selected;
-            byte[] png = FormLibrary.Read(entry);
-            using var atlas = png == null ? null : new FormAtlas(entry.id, png);
-            WorkshopDesign draft = atlas?.Combat?.workshop
-                ?? WorkshopDesign.FromLegacy(FormBrowser.DisplayName(entry), atlas?.Combat ?? FormCombat.OriginalFox);
-            CloseLibrary();
-            designer.Edit(draft);
-        }
-        catch (Exception error) when (FormLibrary.IsReadFailure(error))
-        { notice = "无法复制角色设计。"; }
     }
 
     private void CloseLibrary()
@@ -488,12 +444,9 @@ public sealed partial class FormWorkshop : MonoBehaviour
         Refresh();
     }
 
-    internal void GenerateAtMage(uint turn, string prompt)
+    internal bool GenerateAtMage(uint turn, string prompt)
     {
-        if (busy || designer.Generating || player.FormUploading || player.IsTransforming || player.FormsLocked)
-            return;
-        if (prompt.Length == 0 || player.MageTurn != turn)
-            return;
+        if (busy || player.FormUploading || player.IsTransforming || player.FormsLocked || string.IsNullOrWhiteSpace(prompt)) return false;
         busy = true;
         keepCurrentForm = false;
         generationErrorUntil = 0d;
@@ -501,8 +454,9 @@ public sealed partial class FormWorkshop : MonoBehaviour
         generationDeadline = Time.unscaledTimeAsDouble + NetworkFox.GenerationTimeout;
         generationStage = "正在提交角色描述…";
         uint sequence = generationSequence = player.NextGenerationSequence();
-        if (!player.RequestGeneration(turn, sequence, prompt))
-            FinishGeneration(sequence, null, "请加入房间后再生成形态。");
+        if (player.RequestGeneration(turn, sequence, prompt)) return true;
+        FinishGeneration(sequence, null, "请加入房间后再生成形态。");
+        return false;
     }
 
     internal bool MageGenerating => busy;
@@ -670,8 +624,6 @@ public sealed partial class FormWorkshop : MonoBehaviour
 
     private void OnDestroy()
     {
-        FormLibrary.ContentsChanged -= RefreshMageProfile;
-        if (cottagePrompt != null) cottagePrompt.ReturnToHud();
         StopAllCoroutines();
         shareWorkshop?.Dispose();
         browser?.Dispose();

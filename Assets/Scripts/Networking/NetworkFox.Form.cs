@@ -22,7 +22,7 @@ public sealed partial class NetworkFox
     private double nextUploadAt;
     private readonly HashSet<ulong> sendingForms = new();
 
-    public bool FormPanelOpen => workshop != null && workshop.IsOpen;
+    public bool FormPanelOpen => ShopOpen || (workshop != null && workshop.IsOpen);
     public string CurrentFormId => formId.Value.ToString();
     public bool FormUploading { get; private set; }
     public string FormNotice { get; private set; } = string.Empty;

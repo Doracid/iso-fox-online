@@ -18,7 +18,11 @@ internal static partial class CapitalScenery
             {
                 int i = 0;
                 for (float along = BoulevardStart(outward) + 2.05f; along < CapitalLayout.CityHalfWidth - 1.4f; along += 4.8f, i++)
-                    yield return (outward * along + across * side * 4.21f, outward, across * side, direction * 29 + side * 7 + i, i);
+                {
+                    Vector2 point = outward * along + across * side * 4.21f;
+                    if (!CapitalLayout.NeedsEntranceClearance(CapitalLayout.Centered(point, 2.4f, 2.4f)))
+                        yield return (point, outward, across * side, direction * 29 + side * 7 + i, i);
+                }
             }
         }
     }
@@ -224,8 +228,6 @@ internal static partial class CapitalScenery
 
     private static IEnumerable<(Rect Area, int Seed)> LandmarkFlowerBeds()
     {
-        Rect cottage = CapitalLayout.CottageFootprint;
-        yield return (FlowerBedFootprint(new(cottage.center.x - .54f, cottage.yMin - .29f)), 5);
         for (int side = -1; side <= 1; side += 2)
             yield return (FlowerBedFootprint(new(side * 4.66f, CapitalLayout.Temple.yMin - .49f)), side + 3);
 

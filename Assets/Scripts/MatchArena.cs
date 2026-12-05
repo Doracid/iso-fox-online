@@ -349,7 +349,7 @@ internal sealed class MatchArena : MonoBehaviour
         {
             if (!player.IsSpawned) continue;
             Vector2 position = player.TrialPosition;
-            bool gathering = ArenaMap.Gathering.Contains(position);
+            bool gathering = CapitalLayout.InsideEntrance(CapitalLayout.ArenaEntrance, position);
             if (!gathering && (position - ArenaMap.Portal).sqrMagnitude > ArenaMap.PortalNoticeRadius * ArenaMap.PortalNoticeRadius)
                 continue;
             if (AdmissionIssue(player.EquippedCombat) == null)

@@ -391,8 +391,8 @@ internal sealed class ArenaView
     private void BuildPortal()
     {
         var geo = new Geometry();
-        geo.Tile(ArenaMap.Gathering, -.035f, WithAlpha(Blue, .12f));
-        Outline(geo, ArenaMap.Gathering, .045f, -.04f, WithAlpha(Blue, .48f));
+        float radius = CapitalLayout.EntranceRadius;
+        Ring(geo, ArenaMap.Portal, radius - .08f, radius, WithAlpha(Blue, .72f), -.04f);
         Ring(geo, ArenaMap.Portal, 1.48f, 1.60f, WithAlpha(Blue, .9f), -.07f);
         Ring(geo, ArenaMap.Portal, 1.06f, 1.12f, WithAlpha(Blue, .65f), -.08f);
         for (int index = 0; index < 8; index++)

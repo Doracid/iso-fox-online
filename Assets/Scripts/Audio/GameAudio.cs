@@ -79,7 +79,7 @@ public sealed class GameAudio : MonoBehaviour
                 if (buttons.Add(b)) b.onClick.AddListener(Click);
             if (gates.Count > 512) gates.Clear();
         }
-        if (owner?.NicknameInputActive != true &&
+        if (owner?.NicknameInputActive != true && owner?.ShopOpen != true &&
             (Input.GetKeyDown(KeyCode.F8) || (panel && Input.GetKeyDown(KeyCode.Escape) && !settings.CloseAiPicker())))
             ToggleSettings();
     }

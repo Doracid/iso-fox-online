@@ -36,6 +36,7 @@ public sealed class FormAtlas : IDisposable
     private bool IsWhitebox { get; }
     private readonly Sprite[] sprites = new Sprite[Directions * Columns];
     internal float OverheadHeight { get; }
+    private readonly int[] frameSoles = new int[Directions * Columns];
     private readonly int frameColumns;
 
     public FormAtlas(string name, byte[] png) : this(name, png, false) { }
@@ -89,6 +90,7 @@ public sealed class FormAtlas : IDisposable
                             alpha[y * CellSize + x] = pixels[(startY + y) * Texture.width + frame * CellSize + x].a;
                     if (!TryMeasureFrame(alpha, out RectInt bounds))
                         throw new InvalidDataException($"图集第 {direction + 1} 行第 {frame + 1} 格缺少完整角色或超出边界，请保留当前形态。");
+                    frameSoles[direction * frameColumns + frame] = bounds.yMin;
                     visibleSpans[direction * frameColumns + frame] = Math.Max(bounds.width, bounds.height);
                     if (frame < 2)
                     {
@@ -133,20 +135,19 @@ public sealed class FormAtlas : IDisposable
         }
     }
 
-    public Sprite Frame(int direction, bool walking, double time)
+    public Sprite Frame(int direction, bool walking, double time) => sprites[FrameIndex(direction, walking, time)];
+    internal float SoleFraction(int direction, bool walking, double time) => frameSoles[FrameIndex(direction, walking, time)] / (float)CellSize;
+
+    private int FrameIndex(int direction, bool walking, double time)
     {
-        if (IsWhitebox)
-        {
-            if (walking) return sprites[2 + (int)(time * 8d) % 4];
-            return sprites[0];
-        }
+        if (IsWhitebox) return walking ? 2 + (int)(time * 8d) % 4 : 0;
         int facing = Mathf.Clamp(direction, 0, Directions - 1);
         int row = FlipForDirection(facing) ? Directions - facing : facing;
         int count = walking ? frameColumns - 2 : 2;
         int offset = walking ? 2 : 0;
         double framesPerSecond = IsFoxSheet ? (walking ? 11d : 2.5d) : (walking ? 9d : 3d);
         int index = (int)(time * framesPerSecond) % count;
-        return sprites[row * frameColumns + offset + index];
+        return row * frameColumns + offset + index;
     }
 
     public bool FlipForDirection(int direction) => !IsWhitebox && (IsFoxSheet || DirectionCount == FoxRows) && direction >= FoxRows && direction < Directions;

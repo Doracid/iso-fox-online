@@ -23,7 +23,7 @@ public sealed partial class FormWorkshop
         // The local service is a personal archive. Never query another machine's archive.
         while (player != null)
         {
-            if (!busy && !designer.Generating)
+            if (!busy)
             {
                 using var request = UnityWebRequest.Get(NetworkFox.LocalGenerationService + "/v1/forms/completed");
                 yield return SendLibraryRequest(request);
@@ -36,7 +36,7 @@ public sealed partial class FormWorkshop
                 int imported = 0;
                 foreach (CompletedForm item in completed?.jobs ?? Array.Empty<CompletedForm>())
                 {
-                    if (busy || designer.Generating) break;
+                    if (busy) break;
                     if (item == null || !Guid.TryParseExact(item.job_id, "N", out _)) continue;
                     string receipt = "forms.received-job." + item.job_id;
                     if (PlayerPrefs.HasKey(receipt)) continue;

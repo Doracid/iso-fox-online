@@ -8,8 +8,7 @@ internal static class ArenaMap
     internal const float PlayerRadius = .42f;
     internal const float MonsterRadius = .40f;
     internal static readonly Vector2 Center = new(112f, 108f);
-    internal static readonly Rect Gathering = CapitalLayout.ActivityArea(CapitalLayout.Activity.Arena);
-    internal static readonly Vector2 Portal = Gathering.center;
+    internal static readonly Vector2 Portal = CapitalLayout.Entrances[CapitalLayout.ArenaEntrance].Center;
     internal const float PortalNoticeRadius = 5f;
     internal static readonly Rect Field = new(Center - new Vector2(Width, Height) * .5f, new Vector2(Width, Height));
     internal static readonly Rect[] Buildings =

@@ -30,8 +30,10 @@ internal static partial class CapitalScenery
         Color stone = Color.Lerp(Walls[palette], Marble, Pattern(index + 49) * .22f);
         Color roof = Roofs[(palette + index / 3) % Roofs.Length];
         float roofLift = .81f + Pattern(index * 3) * .99f;
-        GabledRoof(mesh, area, wall, roofLift, roof, stone);
-        Block(mesh, center, area.width, area.height, 0f, wall, stone);
+        if (business == 0) GabledRoof(mesh, area, wall, roofLift, roof, stone);
+        else MarketRoof(mesh, area, wall, business, ref stone);
+        // The cornice closes the wall; do not cap the body at the same height.
+        Block(mesh, center, area.width, area.height, 0f, wall - .18f, stone);
         Block(mesh, center, area.width + .1f, area.height + .1f, 0f, .26f, Basalt);
         Block(mesh, center, area.width + .09f, area.height + .09f, wall - .18f, wall, Timber);
         float front = area.yMin - .018f;
@@ -65,7 +67,7 @@ internal static partial class CapitalScenery
             }
         }
 
-        if (index % 3 != 1 || business > 0)
+        if (business == 0 && index % 3 != 1)
         {
             var chimney = new Vector2(center.x + area.width * .25f, center.y + area.height * .23f);
             Block(mesh, chimney, .43f, .43f, wall + .18f, wall + 1.83f, Basalt);
@@ -133,11 +135,8 @@ internal static partial class CapitalScenery
 
     private static void Shopfront(MapGeometry mesh, Rect area, int kind)
     {
-        Color cloth = kind switch
-        {
-            1 => new Color32(147, 89, 63, 255), 2 => new Color32(67, 108, 111, 255),
-            3 => new Color32(91, 115, 67, 255), _ => new Color32(154, 114, 60, 255)
-        };
+        // Keep the common house silhouette; identify each trade by its goods and projecting sign.
+        Color cloth = ValleyMarket.Shops[kind].Accent;
         float left = area.xMin + .26f, right = area.xMax - .26f, y = area.yMin;
         for (int stripe = 0; stripe < 8; stripe++)
         {
@@ -167,11 +166,22 @@ internal static partial class CapitalScenery
 
     private static void ShopDisplay(MapGeometry mesh, Rect display, int kind)
     {
-        Block(mesh, display.center, display.width, display.height, 0f, .51f, Timber);
-        for (int item = 0; item < 3; item++)
+        Vector2 c = display.center;
+        switch (kind)
         {
-            Color goods = kind == 3 ? Moss : kind == 2 ? Slate : Amber;
-            Column(mesh, display.center + Vector2.right * ((item - 1) * .22f), .086f, .51f, .66f + item * .03f, goods, 7);
+            case 1: // Brick bake stand and three split loaves.
+                Block(mesh,c,.76f,.55f,0,.55f,new Color32(154,91,65,255));
+                for(int i=-1;i<=1;i++) { var p=c+Vector2.right*i*.22f; Column(mesh,p,.105f,.55f,.70f,Amber,8); Block(mesh,p,.035f,.14f,.70f,.714f,Marble); }
+                break;
+            case 2: // Waisted anvil, projecting horn and hammer.
+                Block(mesh,c,.51f,.40f,0,.43f,Timber); Block(mesh,c,.42f,.36f,.43f,.52f,Slate);
+                Block(mesh,c,.23f,.24f,.52f,.69f,Basalt); Block(mesh,c,.70f,.35f,.69f,.83f,Slate);
+                Block(mesh,c+Vector2.left*.37f,.2f,.18f,.72f,.80f,Slate); Block(mesh,c,.08f,.39f,.83f,.88f,Timber);Block(mesh,c+Vector2.up*.12f,.22f,.12f,.86f,.97f,Basalt);break;
+            case 3: // Suspended drying bundles and planted clay pots.
+                for(int i=-1;i<=1;i++) { var p=c+Vector2.right*i*.23f;Column(mesh,p,.11f,0,.28f,Bronze,7);Column(mesh,p,.13f,.25f,.50f,Moss,6);Column(mesh,p,.035f,1.04f,1.59f,Timber,4);Column(mesh,p,.09f,.95f,1.23f,Moss,6); } break;
+            default: // Strapped freight boxes and rolled maps.
+                Block(mesh,c,.74f,.52f,0,.44f,Timber);Block(mesh,c,.09f,.54f,0,.45f,Bronze);
+                Block(mesh,c+Vector2.left*.13f,.42f,.40f,.45f,.76f,Bronze);for(int i=0;i<2;i++)Column(mesh,c+new Vector2(.20f,i*.12f),.064f,.45f,.85f+i*.10f,Marble,8);break;
         }
     }
 
@@ -194,15 +204,17 @@ internal static partial class CapitalScenery
                 float a = row / 7f, b = (row + 1) / 7f;
                 float x0 = Mathf.Lerp(edge, c.x, a), x1 = Mathf.Lerp(edge, c.x, b);
                 float z0 = -Mathf.Lerp(eaves, peak, a), z1 = -Mathf.Lerp(eaves, peak, b);
+                // Make the tile seam part of the slope, not a second face laid over it.
+                float seam = Mathf.Min(.018f / Mathf.Abs(x1-x0), .18f);
+                float xs = Mathf.Lerp(x0,x1,seam), zs = Mathf.Lerp(z0,z1,seam);
+                mesh.Quad(new(x0,south,z0),new(xs,south,zs),new(xs,north,zs),new(x0,north,z0),face*.76f);
                 for (int tile = 0; tile < 9; tile++)
                 {
                     float y0 = Mathf.Lerp(south, north, tile / 9f);
                     float y1 = Mathf.Lerp(south, north, (tile + 1) / 9f);
-                    mesh.Quad(new(x0, y0, z0), new(x1, y0, z1), new(x1, y1, z1), new(x0, y1, z0),
+                    mesh.Quad(new(xs, y0, zs), new(x1, y0, z1), new(x1, y1, z1), new(xs, y1, zs),
                         face * (.84f + .29f * Pattern(tile * 7 + row * 13 + (int)(south * 29f))));
                 }
-                mesh.Quad(new(x0 - side * .016f, south, z0 - .017f), new(x0 + side * .03f, south, z0 - .017f),
-                    new(x0 + side * .03f, north, z0 - .017f), new(x0 - side * .016f, north, z0 - .017f), face * .71f);
             }
         }
         Block(mesh, c, .16f, area.height + .48f, peak - .07f, peak + .055f, roof * 1.23f);
