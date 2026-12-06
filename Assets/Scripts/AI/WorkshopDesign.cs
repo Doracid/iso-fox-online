@@ -103,7 +103,8 @@ internal sealed class WorkshopDesign
         if (triggerNode == null || triggerNode.kind != 5) return false;
         int trigger = triggerNode.type;
         bool field = effect == 4 || effect is >= 11 and <= 16;
-        bool selfUtility = effect is 5 or 8 or 10 or 24 or 26 or >= 17 and <= 20;
+        bool selfUtility = effect is 5 or 8 or 10 or 24 or 26 or >= 17 and <= 20
+            or 31 or 37 or 40 or 43 or 44 or 45 or 46;
         if (triggerNode.parent == 0)
         {
             // Character-level passives: allow self utilities & area counters, forbid shield-on-shield-break loop.
@@ -114,15 +115,16 @@ internal sealed class WorkshopDesign
         if (trigger == Release)
         {
             if (action == 4) return field || effect is 27 or 29 or 30;
-            if (action == 5) return effect is 5 or 8 or 10 or 24 or 26 or 27 or 29 or >= 17 and <= 20;
-            return field || effect is 5 or 8 or 10 or 24 or 26 or 27 or 28 or 29 or 30;
+            if (action == 5) return selfUtility || effect is 27 or 29;
+            return field || selfUtility || effect is 27 or 28 or 29 or 30;
         }
         return trigger switch
         {
-            Hit or EveryN or LowTargetHp => field || effect is 1 or 2 or 3 or 5 or 6 or 7 or 21 or 22 or 23 or 24 or 25,
+            Hit or EveryN or LowTargetHp => field || effect is 1 or 2 or 3 or 5 or 6 or 7 or 21 or 22 or 23 or 24 or 25
+                or 31 or 32 or 33 or 34 or 35 or 36 or 38 or 39 or 41 or 42 or 44 or 45 or 46 or 47,
             Impact => field || effect == 5,
-            Ally => effect is 5 or 6 or 7 or 24 || action == 3 && effect == 9,
-            Catch => effect is 5 or 8 or 10 or 24 or 26,
+            Ally => effect is 5 or 6 or 7 or 24 or 44 or 45 || action == 3 && effect == 9,
+            Catch => effect is 5 or 8 or 10 or 24 or 26 or 37 or 40 or 43,
             OnKill => field || selfUtility,
             _ => false
         };
@@ -495,7 +497,9 @@ internal sealed class WorkshopMove
     internal static readonly string[] Effects = { "", "中毒", "燃烧", "减速", "爆炸", "自身瞬移", "命中者瞬移",
         "换位", "自身护盾", "队友护盾", "净化", "减速地面", "脉冲伤害区", "移动伤害区", "扩散冲击波", "陷阱",
         "牵引", "治疗", "移速增益", "伤害增益", "攻速增益", "定身", "标记", "沉重", "定时炸弹", "吸血", "回溯",
-        "血祭", "空招反噬", "破绽印记", "友军误伤" };
+        "血祭", "空招反噬", "破绽印记", "友军误伤",
+        "嘲讽", "沉默", "霜寒", "冰封", "栓系锁链", "破魔驱散", "折光反弹",
+        "致盲", "恐惧", "潜行", "潮湿导电", "浸油", "荆棘反伤", "灵魂链接", "凝滞金身", "磁化", "疫病传染" };
     internal static readonly string[] MeleeActions = { "normal", "dash", "multi", "delayed", "parry", "charge" };
     internal static readonly string[] Shapes = { "sector", "circle", "thrust" };
     internal static readonly string[] Flights = { "straight", "pierce", "ricochet", "split", "return" };
@@ -545,12 +549,17 @@ internal sealed class WorkshopMove
             14 => "wave", 15 => "trap", 16 => "pull", 17 => "heal", 18 => "haste",
             19 => "power", 20 => "quick", 21 => "root", 22 => "mark", 23 => "cripple",
             24 => "bomb", 25 => "drain", 26 => "recall", 27 => "bloodpact",
-            28 => "whiffbacklash", 29 => "vulnerable", _ => "friendlyfire"
+            28 => "whiffbacklash", 29 => "vulnerable", 30 => "friendlyfire",
+            31 => "taunt", 32 => "silence", 33 => "chill", 34 => "freeze", 35 => "tether",
+            36 => "purge", 37 => "reflect", 38 => "blind", 39 => "fear", 40 => "stealth",
+            41 => "conductive", 42 => "oiled", 43 => "thorns", 44 => "soul_link",
+            45 => "stasis", 46 => "magnetize", 47 => "contagion", _ => "friendlyfire"
         };
         int triggerType = triggerNode != null ? triggerNode.type : Port;
         string triggerKind = type == 9 ? "hit"
             : triggerType >= 0 && triggerType < TriggerKinds.Length ? TriggerKinds[triggerType] : "hit";
         WorkshopMove tp = triggerNode?.parameters;
+        bool isSelfCastTrigger = triggerKind is "release" or "catch" or "onKill" or "onDodge" or "onShieldBreak" or "lowSelfHp" or "onHurtN";
         return new FormMechanic
         {
             kind = kind, trigger = triggerKind,
@@ -560,18 +569,22 @@ internal sealed class WorkshopMove
             triggerCooldown = triggerType == WorkshopDesign.LowSelfHp ? (tp?.TriggerCooldown ?? 12f) : 0f,
             target = type switch
             {
-                5 or 8 or 26 or 27 or 28 or 29 or 30 => "self",
+                5 or 8 or 26 or 27 or 28 or 29 or 30 or 37 or 40 or 43 => "self",
                 6 or 7 => "hit",
                 9 => "ally",
-                24 => triggerKind == "ally" ? "ally"
-                    : triggerKind is "release" or "catch" or "onKill" or "onDodge" or "onShieldBreak" or "lowSelfHp" or "onHurtN" ? "self" : null,
+                24 or 44 or 45 => triggerKind == "ally" ? "ally" : isSelfCastTrigger ? "self" : null,
+                46 => isSelfCastTrigger ? "self" : null,
                 _ => null
             },
             moveDirection = moveDirection,
-            duration = type is 4 or 5 or 6 or 7 or 10 or 17 or 25 or 27 or 30 ? 0 :
+            duration = type is 4 or 5 or 6 or 7 or 10 or 17 or 25 or 27 or 30 or 36 ? 0 :
                 type is >= 18 and <= 20 ? SupportSeconds : effectSeconds,
             interval = type is 1 or 2 or 12 or 13 or 16 ? interval : 0,
-            radius = type == 17 ? HealRadius : type is >= 18 and <= 20 ? BuffRadius : type == 14 ? radius / 3f : radius,
+            radius = type == 17 ? HealRadius : type is >= 18 and <= 20 ? BuffRadius : type == 14 ? radius / 3f
+                : type == 35 ? (radius > 0f ? radius : 3.2f)
+                : type == 46 ? (radius > 0f ? radius : 3.5f)
+                : type == 47 ? (radius > 0f ? radius : 2.5f)
+                : radius,
             damage = type is 1 or 2 or 4 or 12 or 13 or 14 or 15 or 22 or 24 ? tickDamage : 0,
             healAmount = type == 17 ? HealAmount : 0f,
             strength = type switch
@@ -585,6 +598,10 @@ internal sealed class WorkshopMove
                 25 => DrainPercent / 100f,
                 26 => recallHealPercent / 100f,
                 27 or 29 => PactPercent(type) / 100f,
+                33 => (slow > 0f ? slow : 30f) / 100f,
+                40 => Mathf.Clamp(supportPercent, 0f, 50f) / 100f,
+                43 => (supportPercent > 0f ? supportPercent : 35f) / 100f,
+                44 => (supportPercent > 0f ? supportPercent : 50f) / 100f,
                 _ => 0
             }
         };
@@ -641,6 +658,23 @@ internal sealed class WorkshopMove
             28 => new WorkshopMove { effectSeconds = 1.2f },
             29 => new WorkshopMove { pactPercent = 35f, effectSeconds = 2.4f },
             30 => new WorkshopMove(),
+            31 => new WorkshopMove { effectSeconds = 2.2f, radius = 4.5f },
+            32 => new WorkshopMove { effectSeconds = 1.4f },
+            33 => new WorkshopMove { slow = 30f, effectSeconds = 2.4f },
+            34 => new WorkshopMove { effectSeconds = 1.0f },
+            35 => new WorkshopMove { effectSeconds = 3.0f, radius = 3.2f },
+            36 => new WorkshopMove(),
+            37 => new WorkshopMove { effectSeconds = 1.2f },
+            38 => new WorkshopMove { effectSeconds = 2.0f },
+            39 => new WorkshopMove { effectSeconds = 1.1f },
+            40 => new WorkshopMove { effectSeconds = 2.5f, supportPercent = 20f },
+            41 => new WorkshopMove { effectSeconds = 4.0f },
+            42 => new WorkshopMove { effectSeconds = 4.0f },
+            43 => new WorkshopMove { effectSeconds = 3.0f, supportPercent = 35f },
+            44 => new WorkshopMove { effectSeconds = 4.0f, supportPercent = 50f },
+            45 => new WorkshopMove { effectSeconds = 2.0f },
+            46 => new WorkshopMove { effectSeconds = 3.0f, radius = 3.5f },
+            47 => new WorkshopMove { effectSeconds = 4.5f, radius = 2.5f },
             _ => new WorkshopMove()
         };
     }

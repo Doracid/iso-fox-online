@@ -738,6 +738,23 @@ internal static class WorkshopBudget
             FormVisual.bomb => (8.5, BombPower()),
             FormVisual.drain => (8.5, effectiveDrainHeal / 6 * Rate(1.1)),
             FormVisual.recall => (9.0, (1 + 2.2 * strength) * (.75 + .25 * duration / 2.2) * FloorRate(3.6 / effectiveCycle)),
+            FormVisual.taunt => (8.5, duration / 2.0 * Rate(2.8) * (1 + .25 * (procs - 1))),
+            FormVisual.silence => (11.0, duration / 1.2 * Rate(2.4) * procs),
+            FormVisual.chill => (7.2, (strength > 0 ? strength : .30) / .30 * duration / 2.2 * Rate(1.4) * (1 + .25 * (procs - 1))),
+            FormVisual.freeze => (15.5, duration / .85 * Rate(2.2) * procs),
+            FormVisual.tether => (13.5, duration / 2.5 * (3.5 / Math.Max(1.5, effect.radius > 0 ? effect.radius : 3.2)) * Rate(2.6) * procs),
+            FormVisual.purge => (8.4, Rate(3.2) * (1 + .20 * (procs - 1))),
+            FormVisual.reflect => (12.5, duration / 1.0 * Rate(4.0)),
+            FormVisual.blind => (8.0, duration / 1.8 * Rate(2.2) * (1 + .25 * (procs - 1))),
+            FormVisual.fear => (12.0, duration / 1.0 * Rate(2.4) * procs),
+            FormVisual.stealth => (11.5, (1 + 1.4 * strength) * duration / 2.2 * Rate(4.2)),
+            FormVisual.conductive => (5.5, duration / 3.0 * Rate(1.8) * (1 + .20 * (procs - 1))),
+            FormVisual.oiled => (6.0, duration / 3.0 * Rate(1.8) * (1 + .20 * (procs - 1))),
+            FormVisual.thorns => (10.5, (strength > 0 ? strength : .35) / .35 * duration / 2.8 * Rate(4.0)),
+            FormVisual.soul_link => (9.5, (strength > 0 ? strength : .50) / .50 * duration / 3.5 * Rate(4.5)),
+            FormVisual.stasis => (12.0, duration / 1.8 * Rate(4.8)),
+            FormVisual.magnetize => (8.8, duration / 2.5 * Area(3.0) * Rate(3.2)),
+            FormVisual.contagion => (8.2, duration / 3.5 * (.65 + .35 * Area(2.5)) * Rate(2.8)),
             _ => (0d, 0d)
         };
         issue ??= effect.Visual switch

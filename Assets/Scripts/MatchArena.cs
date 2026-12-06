@@ -4,24 +4,36 @@ using Unity.Collections;
 using Unity.Netcode;
 using UnityEngine;
 
-internal enum ArenaPhase : byte { Lobby, Countdown, Playing, Results }
+internal enum ArenaGameMode : byte { TeamPvP = 0, FreeForAll = 1, BossRaid = 2 }
+internal enum ArenaPhase : byte { Lobby, Countdown, RaidPrep, Playing, Results }
 internal enum ArenaPickupKind : byte { Health, MoveSpeed, Damage, AttackSpeed, None }
 
 internal struct ArenaRound : INetworkSerializable, IEquatable<ArenaRound>
 {
+    public ArenaGameMode GameMode;
     public ArenaPhase Phase;
     public double Until;
-    public byte Ready, Total, Blue, Orange, Winner;
+    public byte Ready, RaidGathered, Total, Blue, Orange, Winner;
     public ushort Wave;
     public double PoisonStartedAt;
     public float PoisonDuration, PoisonDamageFraction;
+    public byte RaidRound, RaidMaxRounds, BossMana, BossManaMax, HeroCount;
+    public ushort RaidBlessingMask;
+    public byte RaidPendingSpells, RaidReadyCount, RaidExpectedReadyCount;
+    public bool BlessingRound, BossMeditating;
+    public bool BossIncarnationEnabled, BossIncarnated, RewardSelectionActive;
+    public byte BossBattleMana, BossBattleManaMax;
+    public ulong BossClientId;
+    public FixedString128Bytes RaidAnnouncement;
     public FixedString512Bytes AdmissionNotice;
 
     public void NetworkSerialize<T>(BufferSerializer<T> serializer) where T : IReaderWriter
     {
+        serializer.SerializeValue(ref GameMode);
         serializer.SerializeValue(ref Phase);
         serializer.SerializeValue(ref Until);
         serializer.SerializeValue(ref Ready);
+        serializer.SerializeValue(ref RaidGathered);
         serializer.SerializeValue(ref Total);
         serializer.SerializeValue(ref Blue);
         serializer.SerializeValue(ref Orange);
@@ -30,13 +42,41 @@ internal struct ArenaRound : INetworkSerializable, IEquatable<ArenaRound>
         serializer.SerializeValue(ref PoisonStartedAt);
         serializer.SerializeValue(ref PoisonDuration);
         serializer.SerializeValue(ref PoisonDamageFraction);
+        serializer.SerializeValue(ref RaidRound);
+        serializer.SerializeValue(ref RaidMaxRounds);
+        serializer.SerializeValue(ref BossMana);
+        serializer.SerializeValue(ref BossManaMax);
+        serializer.SerializeValue(ref HeroCount);
+        serializer.SerializeValue(ref RaidBlessingMask);
+        serializer.SerializeValue(ref RaidPendingSpells);
+        serializer.SerializeValue(ref RaidReadyCount);
+        serializer.SerializeValue(ref RaidExpectedReadyCount);
+        serializer.SerializeValue(ref BlessingRound);
+        serializer.SerializeValue(ref BossMeditating);
+        serializer.SerializeValue(ref BossIncarnationEnabled);
+        serializer.SerializeValue(ref BossIncarnated);
+        serializer.SerializeValue(ref RewardSelectionActive);
+        serializer.SerializeValue(ref BossBattleMana);
+        serializer.SerializeValue(ref BossBattleManaMax);
+        serializer.SerializeValue(ref BossClientId);
+        serializer.SerializeValue(ref RaidAnnouncement);
         serializer.SerializeValue(ref AdmissionNotice);
     }
 
-    public bool Equals(ArenaRound other) => Phase == other.Phase && Until == other.Until
-        && Ready == other.Ready && Total == other.Total && Blue == other.Blue && Orange == other.Orange
+    public bool Equals(ArenaRound other) => GameMode == other.GameMode && Phase == other.Phase && Until == other.Until
+        && Ready == other.Ready && RaidGathered == other.RaidGathered && Total == other.Total && Blue == other.Blue && Orange == other.Orange
         && Winner == other.Winner && Wave == other.Wave && PoisonStartedAt == other.PoisonStartedAt
         && PoisonDuration == other.PoisonDuration && PoisonDamageFraction == other.PoisonDamageFraction
+        && RaidRound == other.RaidRound && RaidMaxRounds == other.RaidMaxRounds
+        && BossMana == other.BossMana && BossManaMax == other.BossManaMax
+        && HeroCount == other.HeroCount && RaidBlessingMask == other.RaidBlessingMask
+        && RaidPendingSpells == other.RaidPendingSpells && RaidReadyCount == other.RaidReadyCount
+        && RaidExpectedReadyCount == other.RaidExpectedReadyCount
+        && BlessingRound == other.BlessingRound && BossMeditating == other.BossMeditating
+        && BossIncarnationEnabled == other.BossIncarnationEnabled && BossIncarnated == other.BossIncarnated
+        && RewardSelectionActive == other.RewardSelectionActive
+        && BossBattleMana == other.BossBattleMana && BossBattleManaMax == other.BossBattleManaMax
+        && BossClientId == other.BossClientId && RaidAnnouncement.Equals(other.RaidAnnouncement)
         && AdmissionNotice.Equals(other.AdmissionNotice);
 }
 
@@ -100,7 +140,7 @@ internal struct ArenaImpact : INetworkSerializable
 }
 
 [DefaultExecutionOrder(90)]
-internal sealed class MatchArena : MonoBehaviour
+internal sealed partial class MatchArena : MonoBehaviour
 {
     internal const float FullHealth = 180f;
     internal const float MonsterHealth = 36f;
@@ -130,11 +170,14 @@ internal sealed class MatchArena : MonoBehaviour
         public Vector2 Position;
         public Vector2 Destination;
         public float Health = MonsterHealth;
+        public float MaxHealth = MonsterHealth;
         public Vector2 Push;
         public float PushTime;
         public double HoldUntil;
         public double NextBite;
         public NetworkFox Target;
+        public Vector2 ForcedOrderTarget;
+        public double ForcedOrderUntil;
     }
 
     private sealed class Projectile
@@ -157,6 +200,15 @@ internal sealed class MatchArena : MonoBehaviour
 
     internal static MatchArena Active { get; private set; }
     internal ArenaRound Round { get; private set; }
+    internal const int RaidCapacity = RaidRules.MaxHeroes + 1;
+    internal bool InRaidPrep => Round.Phase == ArenaPhase.RaidPrep;
+    internal byte RaidMaxRoundsConfig => carrier != null && carrier.RoomRaidMaxRounds >= 1
+        ? (byte)Mathf.Clamp(carrier.RoomRaidMaxRounds, MinRaidRounds, MaxRaidRoundsLimit) : DefaultRaidMaxRounds;
+    internal ushort RaidBlessingMaskConfig => carrier != null ? carrier.RoomRaidBlessingMask : DefaultRaidBlessingMask;
+    internal ushort RaidPrepTimeoutConfig => carrier != null ? carrier.RoomRaidPrepTimeout : RaidRules.DefaultPrepTimeoutSeconds;
+    internal bool RaidBossIncarnationConfig => carrier == null || carrier.RoomRaidBossIncarnation;
+    internal byte RaidAiPersonalityConfig => carrier != null ? carrier.RoomRaidAiPersonality : (byte)0;
+    internal byte RaidAiHeroCountConfig => carrier != null ? carrier.RoomRaidAiHeroCount : (byte)0;
     internal int SkillPointLimit => carrier != null ? carrier.RoomSkillPointLimit : WorkshopBudget.DefaultLimit;
     internal bool FreeMode => carrier != null && carrier.RoomArenaFreeMode;
     internal bool CanSetRoomRules => carrier != null && carrier.IsSpawned && carrier.IsServer && carrier.IsOwner
@@ -200,6 +252,8 @@ internal sealed class MatchArena : MonoBehaviour
     private void Awake()
     {
         Active = this;
+        if (GetComponent<BossRaidHud>() == null)
+            gameObject.AddComponent<BossRaidHud>();
         view = new ArenaView(transform);
         formEffects = new FormEffectsView(transform, FindVisualActor);
         CombatWorld = new FormCombatWorld(2, () => carrier != null ? carrier.ArenaTime : 0d,
@@ -297,6 +351,61 @@ internal sealed class MatchArena : MonoBehaviour
         return true;
     }
 
+    internal bool TrySetBossClient(ulong clientId)
+    {
+        if (!CanSetRoomRules) return false;
+        carrier.PublishBossClient(clientId);
+        return true;
+    }
+
+    internal bool TrySetRaidMaxRounds(byte rounds)
+    {
+        if (!CanSetRoomRules) return false;
+        byte clamped = (byte)Mathf.Clamp(rounds, MinRaidRounds, MaxRaidRoundsLimit);
+        carrier.PublishRaidMaxRounds(clamped);
+        ResetRulesCountdown();
+        return true;
+    }
+
+    internal bool TrySetRaidBlessingMask(ushort mask)
+    {
+        if (!CanSetRoomRules) return false;
+        carrier.PublishRaidBlessingMask(mask);
+        ResetRulesCountdown();
+        return true;
+    }
+
+    internal bool TrySetRaidPrepTimeout(ushort seconds)
+    {
+        if (!CanSetRoomRules) return false;
+        carrier.PublishRaidPrepTimeout(seconds);
+        ResetRulesCountdown();
+        return true;
+    }
+
+    internal bool TrySetRaidBossIncarnation(bool enabled)
+    {
+        if (!CanSetRoomRules) return false;
+        carrier.PublishRaidBossIncarnation(enabled);
+        ResetRulesCountdown();
+        return true;
+    }
+
+    internal bool TrySetRaidAiPersonality(byte personality)
+    {
+        if (!CanSetRoomRules) return false;
+        carrier.PublishRaidAiPersonality((byte)Mathf.Clamp(personality, 0, 2));
+        return true;
+    }
+
+    internal bool TrySetRaidAiHeroCount(byte count)
+    {
+        if (!CanSetRoomRules) return false;
+        carrier.PublishRaidAiHeroCount((byte)Mathf.Clamp(count, 0, 3));
+        ResetRulesCountdown();
+        return true;
+    }
+
     internal bool TryPublishBalanceTuning(string wire)
     {
         if (carrier == null || !carrier.IsSpawned || !carrier.IsServer) return false;
@@ -323,6 +432,8 @@ internal sealed class MatchArena : MonoBehaviour
                 double now = carrier.ArenaTime;
                 if (Round.Phase is ArenaPhase.Lobby or ArenaPhase.Countdown)
                     UpdateGathering(now);
+                else if (Round.Phase == ArenaPhase.RaidPrep)
+                    UpdateRaidPrep(now);
                 else if (Round.Phase == ArenaPhase.Results && now >= Round.Until)
                     ReturnToLobby();
             }
@@ -342,13 +453,18 @@ internal sealed class MatchArena : MonoBehaviour
     private void UpdateGathering(double now)
     {
         int connected = carrier.NetworkManager.ConnectedClientsList.Count;
-        int ready = 0;
+        int ready = 0, raidGathered = 0;
         NetworkFox blockedPlayer = null;
         bool blockedInGathering = false;
         foreach (NetworkFox player in players)
         {
-            if (!player.IsSpawned) continue;
+            if (!player.IsSpawned || player.InTdMatch || player.IsInChallenge || player.IsInSurvivalTrial) continue;
             Vector2 position = player.TrialPosition;
+            if (CapitalLayout.InsideEntrance(CapitalLayout.RaidEntrance, position))
+            {
+                raidGathered++;
+                continue;
+            }
             bool gathering = CapitalLayout.InsideEntrance(CapitalLayout.ArenaEntrance, position);
             if (!gathering && (position - ArenaMap.Portal).sqrMagnitude > ArenaMap.PortalNoticeRadius * ArenaMap.PortalNoticeRadius)
                 continue;
@@ -366,30 +482,37 @@ internal sealed class MatchArena : MonoBehaviour
         var state = Round;
         state.Total = (byte)connected;
         state.Ready = (byte)ready;
+        state.RaidGathered = (byte)raidGathered;
+        state.GameMode = raidGathered == connected && connected is > 0 and <= RaidCapacity ? ArenaGameMode.BossRaid : ArenaGameMode.TeamPvP;
         state.AdmissionNotice = blockedPlayer != null
             ? new FixedString512Bytes($"{blockedPlayer.ArenaDisplayName} " +
                 blockedPlayer.EquippedCombat.WorkshopCompetitiveIssue(SkillPointLimit, showPointOverage: true)) : default;
-        if (connected < 1 || ready != connected || players.Count != connected)
+        if (connected < 1 || (ready != connected && state.GameMode != ArenaGameMode.BossRaid) || players.Count != connected)
         {
             state.Phase = ArenaPhase.Lobby;
             state.Until = 0;
         }
-        else if (state.Phase == ArenaPhase.Lobby || Round.Total != state.Total)
+        else if (state.Phase == ArenaPhase.Lobby || Round.Total != state.Total || Round.GameMode != state.GameMode)
         {
             state.Phase = ArenaPhase.Countdown;
-            state.Until = now + 3;
+            state.Until = now + CapitalLayout.EntranceSeconds;
         }
         else if (now >= state.Until)
         {
-            StartRound(now);
+            StartRound(now, state.GameMode);
             return;
         }
         if (!state.Equals(Round))
             Publish(state);
     }
 
-    private void StartRound(double now)
+    private void StartRound(double now, ArenaGameMode mode)
     {
+        if (mode == ArenaGameMode.BossRaid)
+        {
+            StartBossRaid(now);
+            return;
+        }
         ClearFight();
         var shuffled = new List<NetworkFox>(players);
         for (int index = shuffled.Count - 1; index > 0; index--)
@@ -428,6 +551,7 @@ internal sealed class MatchArena : MonoBehaviour
 
     private void RefreshTeamCompensation()
     {
+        if (Round.GameMode == ArenaGameMode.BossRaid) return;
         int blue = 0, orange = 0;
         foreach (var p in players)
         {
@@ -449,7 +573,10 @@ internal sealed class MatchArena : MonoBehaviour
         {
             if (!player.InMatchArena)
                 continue;
-            player.ExitArena(room.TrySpawn(out Vector2 landing) ? landing : CapitalLayout.SpawnSlot(index));
+            if (Round.GameMode == ArenaGameMode.BossRaid)
+                player.ExitArena(CapitalLayout.RaidReturn(index));
+            else
+                player.ExitArena(room.TrySpawn(out Vector2 landing) ? landing : CapitalLayout.SpawnSlot(index));
             index++;
         }
         ClearFight();
@@ -494,6 +621,7 @@ internal sealed class MatchArena : MonoBehaviour
 
     private void ClearFight()
     {
+        ClearBossRaid();
         finish.Reset();
         nextPoisonTick = 0d;
         nextMonsterSlot = 0;
@@ -516,6 +644,14 @@ internal sealed class MatchArena : MonoBehaviour
         AdvanceShots();
         CombatWorld.Tick(Time.fixedDeltaTime);
         var state = Round;
+        if (state.GameMode == ArenaGameMode.BossRaid)
+        {
+            FixedUpdateBossRaid(now, ref state);
+            if (!state.Equals(Round))
+                Publish(state);
+            SendMonsterSnapshotIfDue(now);
+            return;
+        }
         CountAlive(ref state);
         if (state.Blue != 0 && state.Orange != 0)
         {
@@ -550,6 +686,11 @@ internal sealed class MatchArena : MonoBehaviour
         }
         if (!state.Equals(Round))
             Publish(state);
+        SendMonsterSnapshotIfDue(now);
+    }
+
+    private void SendMonsterSnapshotIfDue(double now)
+    {
         if (now >= nextSnapshot || !Playing)
         {
             nextSnapshot = now + .10;
@@ -557,8 +698,9 @@ internal sealed class MatchArena : MonoBehaviour
             for (int index = 0; index < monsters.Count; index++)
             {
                 Monster monster = monsters[index];
+                float maxHp = monster.MaxHealth > 0f ? monster.MaxHealth : MonsterHealth;
                 snapshot[index] = new ArenaMonsterSnapshot { Id = monster.Id, Position = monster.Position,
-                    HealthPercent = (byte)Mathf.CeilToInt(100f * monster.Health / MonsterHealth), Reward = monster.Reward };
+                    HealthPercent = (byte)Mathf.CeilToInt(100f * monster.Health / maxHp), Reward = monster.Reward };
             }
             carrier.SendArenaMonstersRpc(snapshot);
         }
@@ -697,24 +839,30 @@ internal sealed class MatchArena : MonoBehaviour
             if (replan)
             {
                 monster.Target = NearestPlayer(monster.Position);
-                if (monster.Target != null)
+                if (now < monster.ForcedOrderUntil)
+                    monster.Destination = paths.NextStep(monster.Position, monster.ForcedOrderTarget);
+                else if (monster.Target != null)
                     monster.Destination = paths.NextStep(monster.Position, monster.Target.TrialPosition);
             }
             NetworkFox player = monster.Target;
-            if (player == null || !player.ArenaAlive)
+            bool forcedMove = now < monster.ForcedOrderUntil;
+            if (!forcedMove && (player == null || !player.ArenaAlive))
                 continue;
-            Vector2 delta = player.TrialPosition - monster.Position;
-            if (delta.sqrMagnitude <= MonsterTouch * MonsterTouch && ArenaMap.Clear(monster.Position, player.TrialPosition))
+            if (player != null && player.ArenaAlive)
             {
-                if (now >= monster.NextBite)
+                Vector2 delta = player.TrialPosition - monster.Position;
+                if (delta.sqrMagnitude <= MonsterTouch * MonsterTouch && ArenaMap.Clear(monster.Position, player.TrialPosition))
                 {
-                    monster.NextBite = now + MonsterBiteInterval;
-                    Vector2 direction = delta.normalized;
-                    Vector2 target = player.TrialPosition;
-                    float applied = player.TakeArenaDamage(damage, direction, .18f);
-                    ReportHit(null, player, null, target, target, direction, TrialAttackStyle.BlueSlash, applied);
+                    if (now >= monster.NextBite)
+                    {
+                        monster.NextBite = now + MonsterBiteInterval;
+                        Vector2 direction = delta.normalized;
+                        Vector2 target = player.TrialPosition;
+                        float applied = player.TakeArenaDamage(damage, direction, .18f);
+                        ReportHit(null, player, null, target, target, direction, TrialAttackStyle.BlueSlash, applied);
+                    }
+                    continue;
                 }
-                continue;
             }
             float factor = CombatWorld.Movement(FormCombatWorld.Monster(monster.Id), 0, monster.Position, ArenaMap.MonsterRadius);
             Vector2 motion = Vector2.MoveTowards(monster.Position, monster.Destination, speed * factor * Time.fixedDeltaTime) - monster.Position;
@@ -735,6 +883,8 @@ internal sealed class MatchArena : MonoBehaviour
         {
             if (!player.ArenaAlive)
                 continue;
+            if (Round.GameMode == ArenaGameMode.BossRaid && player.ArenaTeam != 1)
+                continue;
             float distance = (player.TrialPosition - position).sqrMagnitude;
             if (distance < best)
             {
@@ -754,7 +904,8 @@ internal sealed class MatchArena : MonoBehaviour
                     player.TrialPosition, ArenaMap.PlayerRadius, player.ArenaInvulnerable, player, player.ArenaHealth, player.ArenaMaxHealth));
         foreach (Monster monster in monsters)
             actors.Add(new FormCombatWorld.Actor(FormCombatWorld.Monster(monster.Id), 0,
-                monster.Position, ArenaMap.MonsterRadius, health: monster.Health, maxHealth: MonsterHealth));
+                monster.Position, ArenaMap.MonsterRadius, health: monster.Health,
+                maxHealth: monster.MaxHealth > 0f ? monster.MaxHealth : MonsterHealth));
         return actors;
     }
 
@@ -1002,7 +1153,8 @@ internal sealed class MatchArena : MonoBehaviour
         monster.Health -= applied;
         if (monster.Health <= 0f)
         {
-            if (monsters.Remove(monster) && monster.Reward != ArenaPickupKind.None)
+            if (monsters.Remove(monster) && monster.Reward != ArenaPickupKind.None
+                && !(raidForbidHealthDrops && monster.Reward == ArenaPickupKind.Health))
                 Pickups.Add(new ArenaPickup { Position = monster.Position, ReadyAt = carrier.ArenaTime + PickupDropDelay,
                     Kind = monster.Reward });
         }
@@ -1021,6 +1173,8 @@ internal sealed class MatchArena : MonoBehaviour
     {
         if (damage <= 0f)
             return;
+        if (Round.GameMode == ArenaGameMode.BossRaid)
+            RecordRaidHitStats(attacker, victim, monster, damage);
         if (victim != null && victim.ArenaAlive)
             CombatWorld.NotifyDamaged(victim, victim.CombatId, victim.TrialPosition, victim.ArenaHealth, victim.ArenaMaxHealth,
                 attacker != victim && style != TrialAttackStyle.DamageTick);

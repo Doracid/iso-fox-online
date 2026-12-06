@@ -69,6 +69,29 @@ class ChatFormPipelineTests(unittest.TestCase):
                     self.assertTrue(compiled["design"]["appearanceOnly"])
                     self.assertEqual(compiled["design"]["nodes"], [])
 
+    def test_puzzle_modules_require_client_opt_in(self):
+        raw = {
+            "name": "火翼狐",
+            "subject": "火翼狐",
+            "subjectKind": "creature",
+            "appearance": "长着火红翅膀的狐狸，尾尖有明亮的金色火焰。",
+            "weight": 2,
+            "puzzleBody": ["fly"],
+            "skills": [{"binding": "left_tap", "name": "爪击", "kind": "melee", "puzzleElements": ["fire"]}],
+        }
+        old_rules = {"free_mode": True}
+        new_rules = {**old_rules, "puzzle_modules": True}
+        legacy = chat_form.compile_blueprint(raw, "火翼狐", old_rules)["design"]
+        puzzle = chat_form.compile_blueprint(raw, "火翼狐", new_rules)["design"]
+
+        self.assertNotIn("puzzleElements", chat_form.blueprint_prompt("火翼狐", old_rules))
+        self.assertIn("puzzleElements", chat_form.blueprint_prompt("火翼狐", new_rules))
+        self.assertEqual(legacy["weight"], 1)
+        self.assertFalse({6, 7} & {node["kind"] for node in legacy["nodes"]})
+        self.assertIn(3, {node["kind"] for node in legacy["nodes"]})
+        self.assertEqual(puzzle["weight"], 2)
+        self.assertLessEqual({6, 7}, {node["kind"] for node in puzzle["nodes"]})
+
     def test_charge_auto_moves_to_hold_and_shield_break_requires_shield(self):
         raw = {
             "name": "黑甲武士",

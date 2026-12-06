@@ -10,7 +10,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="Program.cs;HeadlessAdapters.cs;TrackingTests.cs" />
-    <Compile Include="../../Assets/Scripts/AI/FormCombat.cs;../../Assets/Scripts/AI/FormCombatGeometry.cs;../../Assets/Scripts/AI/FormCombatWorld.cs;../../Assets/Scripts/AI/FormMechanic.cs;../../Assets/Scripts/AI/ArenaCompetitiveLimits.cs;../../Assets/Scripts/ArenaMap.cs;../../Assets/Scripts/MoonlitForestLayout.cs;../../Assets/Scripts/Networking/AiPlayerTactics.cs;../../Assets/Scripts/Networking/AiDecisionModel.cs" />
+    <Compile Include="../../Assets/Scripts/AI/FormCombat.cs;../../Assets/Scripts/AI/FormCombatGeometry.cs;../../Assets/Scripts/AI/FormCombatWorld.cs;../../Assets/Scripts/AI/FormMechanic.cs;../../Assets/Scripts/AI/ArenaCompetitiveLimits.cs;../../Assets/Scripts/ArenaMap.cs;../../Assets/Scripts/CapitalLayout.cs;../../Assets/Scripts/MoonlitForestLayout.cs;../../Assets/Scripts/Networking/AiPlayerTactics.cs;../../Assets/Scripts/Networking/AiDecisionModel.cs" />
+    <Compile Include="../../Assets/Scripts/TowerDefense/TdBoardMap.cs;../../Assets/Scripts/TowerDefense/TdCardData.cs;../../Assets/Scripts/TowerDefense/TdSimulation.cs" />
     <Reference Include="UnityEngine.CoreModule" HintPath="$(UnityModules)/UnityEngine.CoreModule.dll" />
     <Reference Include="UnityEngine.JSONSerializeModule" HintPath="$(UnityModules)/UnityEngine.JSONSerializeModule.dll" />
     <Reference Include="UnityEngine.ImageConversionModule" HintPath="$(UnityModules)/UnityEngine.ImageConversionModule.dll" />

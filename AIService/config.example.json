@@ -1,9 +1,23 @@
 {
   "api_url": "https://api.siliconflow.cn/v1/images/generations",
   "model": "Qwen/Qwen-Image-Edit-2509",
+  "drawing_protocol": "auto",
+  "drawing_api_url": "",
+  "drawing_api_key": "",
+  "drawing_model": "",
+  "image_result_path": "",
+  "planner_protocol": "auto",
+  "planner_api_url": "",
+  "planner_api_key": "",
   "review_model": "deepseek-ai/DeepSeek-V4.1-Flash",
+  "coordinator_protocol": "auto",
+  "coordinator_api_url": "",
+  "coordinator_api_key": "",
+  "coordinator_model": "",
+  "max_concurrent_jobs": 4,
+  "fast_local_anchors": false,
   "api_key": "",
+  "openai_api_key": "",
   "ark_api_key": "",
-  "service_token": "",
-  "image_result_path": ""
+  "service_token": ""
 }

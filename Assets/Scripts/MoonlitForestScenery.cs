@@ -87,7 +87,7 @@ internal static class MoonlitForestScenery
         }
     }
 
-    private static void Lantern(MapGeometry grove, MapGeometry shadows, MoonlitForestMotes motes, Vector2 point, Color light)
+    internal static void Lantern(MapGeometry grove, MapGeometry shadows, MoonlitForestMotes motes, Vector2 point, Color light)
     {
         var baseArea = new Rect(point - Vector2.one * .23f, Vector2.one * .46f);
         grove.Prism(baseArea, 0f, .15f, Stone, Stone * .75f, Stone * .63f);
@@ -99,7 +99,7 @@ internal static class MoonlitForestScenery
         motes.Add(AtHeight(point, 1.18f), light, .80f, point.x, 0f, .49f);
     }
 
-    private static void PortalArch(MapGeometry grove, MapGeometry shadows, MoonlitForestMotes motes, Vector2 portal, Random random)
+    internal static void PortalArch(MapGeometry grove, MapGeometry shadows, MoonlitForestMotes motes, Vector2 portal, Random random)
     {
         Vector2 center = portal + new Vector2(.78f, .78f);
         Vector2 across = new(.7071f, -.7071f);
@@ -130,6 +130,27 @@ internal static class MoonlitForestScenery
         Vector3 Arc(float angle, float radius, float thickness) =>
             AtHeight(center + across * (Mathf.Cos(angle) * radius) + depth * thickness,
                 1.28f + Mathf.Sin(angle) * radius);
+    }
+
+    internal static void BuildChallengeGroves(MapGeometry grove, MapGeometry shadows, MoonlitForestMotes motes)
+    {
+        var random = new Random(48219);
+        Vector2[] trees = { new(-15, 5), new(-11.5f, 5.5f), new(-15.5f, -4.8f),
+            new(-9, -5.4f), new(10.8f, 5.3f), new(15.1f, 4.2f), new(14.8f, -4.9f), new(9, -5.8f),
+            new(25.8f, 4.3f), new(31.8f, 4.1f), new(31.5f, -4.4f), new(25.8f, -4.3f) };
+        for (int i = 0; i < trees.Length; i++)
+            Tree(grove, shadows, trees[i], .85f + i % 3 * .13f, i, random);
+        for (int i = 0; i < 38; i++)
+        {
+            float x = i % 2 == 0 ? Range(random, -16, -7.1f) : Range(random, 8, 16);
+            float y = Range(random, -6, 6);
+            Vector2 point = new(x, y);
+            if (Mathf.Abs(y) < 2.2f) continue;
+            if (i % 7 == 0) CrystalCluster(grove, shadows, motes, point, i % 2 == 0 ? Lilac : Mint, .65f, random);
+            else if (i % 5 == 0) MushroomCluster(grove, shadows, motes, point, Mint, random);
+            else Fern(grove, point, .5f, random);
+            Firefly(motes, point, random, .7f);
+        }
     }
 
     internal static void CottageShadow(MapGeometry shadows, Bounds footprint)
@@ -312,7 +333,7 @@ internal static class MoonlitForestScenery
         motes.Add(top, glow, size * 1.19f, Range(random, 0f, 6.28f), 0f, .48f);
     }
 
-    private static void CrystalCluster(MapGeometry mesh, MapGeometry shadows, MoonlitForestMotes motes,
+    internal static void CrystalCluster(MapGeometry mesh, MapGeometry shadows, MoonlitForestMotes motes,
         Vector2 point, Color glow, float scale, Random random)
     {
         GroundTint(shadows, point, 1.32f * scale, .98f * scale, GlowTint(glow, .27f));

@@ -1,5 +1,9 @@
 Shader "Hidden/IsoWhitebox/CapitalSurface"
 {
+    Properties
+    {
+        [HideInInspector] _GroundDepthBias ("Ground depth bias", Float) = 0
+    }
     SubShader
     {
         Tags { "Queue"="Geometry" "RenderType"="Opaque" }
@@ -12,6 +16,8 @@ Shader "Hidden/IsoWhitebox/CapitalSurface"
             #pragma fragment frag
             #pragma target 3.0
             #include "UnityCG.cginc"
+
+            float _GroundDepthBias;
 
             struct Vertex
             {
@@ -30,6 +36,9 @@ Shader "Hidden/IsoWhitebox/CapitalSurface"
             {
                 Fragment o;
                 o.position = UnityObjectToClipPos(v.position);
+                // Shift only depth so walkable surfaces cannot cut through the tilted character quad.
+                // The projection encodes the platform's depth direction, including reversed Z.
+                o.position.z += mul(UNITY_MATRIX_P, float4(0.0, 0.0, -_GroundDepthBias, 0.0)).z;
                 o.world = mul(unity_ObjectToWorld, v.position).xyz;
                 o.color = v.color;
                 return o;
@@ -47,10 +56,17 @@ Shader "Hidden/IsoWhitebox/CapitalSurface"
                 float2 surface = i.world.xy + float2(.61, .93) * i.world.z;
                 float grains = Grain(floor(surface * 27.0)) - .5;
                 float weather = sin(dot(surface, float2(1.74, .83))) * sin(dot(surface, float2(.64, -2.27)));
-                float sunlight = saturate(.72 - dot(i.world.xy, float2(.008, .006)));
+                float moonlight = saturate(.58 - dot(i.world.xy, float2(.004, .003)));
                 float detail = grains * .10 * (1.0 - saturate(length(fwidth(surface)) * 14.0)) + weather * .047;
-                float3 light = lerp(float3(.84, .91, .98), float3(1.13, 1.045, .89), sunlight);
-                return fixed4(i.color.rgb * light * (1.0 + detail), 1.0);
+                float3 light = lerp(float3(.42, .51, .68), float3(.64, .73, .91), moonlight);
+                // Vertex alpha distinguishes breathing panes from steady lamp glass.
+                float breathing = 1.0 - step(.035, abs(i.color.a - .5));
+                float steady = 1.0 - step(.012, abs(i.color.a - .125));
+                float phase = dot(i.world.xy, float2(.31, .27));
+                float pulse = .87 + .29 * sin(_Time.y * .58 + phase);
+                float3 shaded = i.color.rgb * light * (1.0 + detail);
+                float3 warm = i.color.rgb * float3(1.12, .98, .80) * lerp(1.0, pulse, breathing);
+                return fixed4(lerp(shaded, warm, max(breathing, steady)), 1.0);
             }
             ENDCG
         }

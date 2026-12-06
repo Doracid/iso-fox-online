@@ -8,18 +8,18 @@ public sealed class OverworldMap : MonoBehaviour
     [SerializeField] private SpriteRenderer ground;
     [SerializeField] private BoxCollider2D cottageFootprint;
     [SerializeField] private Transform boundary;
-    [SerializeField] private Transform practice;
 
     private readonly List<Mesh> meshes = new();
     private readonly List<Material> materials = new();
     private Transform cityVisuals;
+    private Shader entranceOverlayShader;
     private Transform arenaVisuals;
     internal Bounds CitySceneryBounds { get; private set; }
     internal Bounds CityVisualBounds { get; private set; }
 
-    internal void SetArenaView(bool inArena)
+    internal void SetArenaView(bool inArena, bool away = false)
     {
-        if (cityVisuals != null) cityVisuals.gameObject.SetActive(!inArena);
+        if (cityVisuals != null) cityVisuals.gameObject.SetActive(!inArena && !away);
         if (arenaVisuals != null) arenaVisuals.gameObject.SetActive(inArena);
     }
 
@@ -45,7 +45,6 @@ public sealed class OverworldMap : MonoBehaviour
                 wall.size = vertical ? new(1f, wallLength) : new(wallLength, 1f);
             }
         }
-        if (practice != null) practice.position = CapitalLayout.Practice.center;
 
         var collision = new GameObject("主城建筑阻挡");
         collision.transform.SetParent(transform, false);
@@ -73,16 +72,36 @@ public sealed class OverworldMap : MonoBehaviour
         Material shadowMaterial = CreateMaterial(spriteShader);
         shadowMaterial.mainTexture = Texture2D.whiteTexture;
         Shader cityShader = Resources.Load<Shader>("Maps/CapitalSurface");
-        Material cityMaterial = CreateMaterial(cityShader != null && cityShader.isSupported ? cityShader : depthShader);
+        bool hasCitySurface = cityShader != null && cityShader.isSupported;
+        Material cityMaterial = CreateMaterial(hasCitySurface ? cityShader : depthShader);
+        Material groundMaterial = cityMaterial;
+        if (hasCitySurface)
+        {
+            groundMaterial = CreateMaterial(cityShader);
+            groundMaterial.SetFloat("_GroundDepthBias", 1f);
+        }
         Material motes = particleShader != null && particleShader.isSupported ? CreateMaterial(particleShader) : null;
         var floor = new MapGeometry();
         var architecture = new MapGeometry();
         var shadows = new MapGeometry();
         CapitalScenery.Build(floor, architecture, shadows);
-        Transform cityGround = Draw(cityVisuals, "主城路面与广场", floor.Build("主城铺地"), cityMaterial, 0);
+        TdPortalView.Build(floor);
+        var flowerMotes = new MoonlitForestMotes();
+        CapitalScenery.MeadowFlowers(architecture, flowerMotes);
+        var entranceSigns = new MapGeometry();
+        CapitalScenery.EntranceSigns(entranceSigns, Camera.main != null ? Camera.main.transform.right : Vector3.right);
+        entranceOverlayShader = Resources.Load<Shader>("Maps/CapitalEntranceOverlay");
+        bool overlaySupported = entranceOverlayShader != null && entranceOverlayShader.isSupported;
+        Material entranceMaterial = overlaySupported ? CreateMaterial(entranceOverlayShader) : shadowMaterial;
+        entranceMaterial.mainTexture = Texture2D.whiteTexture;
+        if (overlaySupported) entranceMaterial.SetFloat("_IconAnimation", 1f);
+        Draw(cityVisuals, "入口悬浮图标", entranceSigns.Build("入口悬浮图标"), entranceMaterial, overlaySupported ? 100 : 3);
+        Transform cityGround = Draw(cityVisuals, "主城路面与广场", floor.Build("主城铺地"), groundMaterial, 0);
         Draw(cityVisuals, "中央地标与林地", architecture.Build("中央地标与林地"), cityMaterial, 2);
         Draw(cityVisuals, "中央地标与林地投影", shadows.Build("中央地标与林地投影"), shadowMaterial, 1);
         BuildStatues(cityMaterial);
+        BuildWorksites();
+        BuildCountryGroves(cityMaterial, shadowMaterial);
         Shader wellShader = Resources.Load<Shader>("Maps/CapitalWellWater");
         Material wellWater = cityMaterial;
         if (wellShader != null && wellShader.isSupported)
@@ -92,7 +111,10 @@ public sealed class OverworldMap : MonoBehaviour
         }
         Draw(cityVisuals, "水井水面", CapitalScenery.PlazaWellWater(), wellWater, 2);
         if (motes != null)
+        {
             Draw(cityVisuals, "水井流光", CapitalScenery.PlazaWellMotes(), motes, 3);
+            Draw(cityVisuals, "野花微光", flowerMotes.Build("野花微光"), motes, 3);
+        }
 
         for (int i = 0; i < CapitalLayout.Districts.Length; i++)
         {
@@ -102,7 +124,7 @@ public sealed class OverworldMap : MonoBehaviour
             CapitalScenery.BuildDistrict(paving, houses, houseShadows, i);
             var district = new GameObject($"街区 {i / CapitalLayout.DistrictsPerAxis + 1}-{i % CapitalLayout.DistrictsPerAxis + 1}").transform;
             district.SetParent(cityVisuals, false);
-            Draw(district, "街区路面", paving.Build("街区路面"), cityMaterial, 0);
+            Draw(district, "街区路面", paving.Build("街区路面"), groundMaterial, 0);
             Draw(district, "街区房屋", houses.Build("街区房屋"), cityMaterial, 2);
             Draw(district, "街区房屋投影", houseShadows.Build("街区房屋投影"), shadowMaterial, 1);
         }
@@ -139,6 +161,45 @@ public sealed class OverworldMap : MonoBehaviour
         return material;
     }
 
+    private void BuildCountryGroves(Material surface, Material shadowMaterial)
+    {
+        var chunks = new Dictionary<Vector2Int, (MapGeometry Trees, MapGeometry Shadows)>();
+        foreach (var (point, scale, seed, evergreen) in CapitalScenery.CountryTrees())
+        {
+            var cell = Vector2Int.FloorToInt(point / 64f);
+            if (!chunks.TryGetValue(cell, out var chunk)) chunks[cell] = chunk = (new(), new());
+            CapitalScenery.Tree(chunk.Trees, chunk.Shadows, point, scale, seed, evergreen);
+        }
+        foreach (var pair in chunks)
+        {
+            string name = "城外树林 " + pair.Key;
+            Draw(cityVisuals, name, pair.Value.Trees.Build(name), surface, 2);
+            Draw(cityVisuals, name + "投影", pair.Value.Shadows.Build(name + "投影"), shadowMaterial, 1);
+        }
+    }
+
+    private readonly List<Sprite> worksiteSprites = new();
+    private void BuildWorksites()
+    {
+        Camera camera = Camera.main;
+        foreach (var site in ValleyMarket.Worksites)
+        {
+            var art = Resources.Load<Texture2D>("Market/" + site.Art);
+            if (art == null) { Debug.LogError("Missing worksite art: " + site.Art); continue; }
+            var item = new GameObject(site.Name, typeof(SpriteRenderer));
+            item.transform.SetParent(cityVisuals, false);
+            // Stand the illustration behind the open work pad, facing the isometric camera.
+            Vector2 back = camera != null ? ((Vector2)camera.transform.up).normalized : Vector2.one.normalized;
+            item.transform.position = site.Position + back * 3.5f;
+            if (camera != null) item.transform.rotation = camera.transform.rotation;
+            var sprite = Sprite.Create(art, new Rect(0, 0, art.width, art.height), new Vector2(.5f, .08f), 15f);
+            worksiteSprites.Add(sprite);
+            var renderer = item.GetComponent<SpriteRenderer>();
+            renderer.sprite = sprite;
+            renderer.sortingOrder = 2;
+        }
+    }
+
     private void BuildStatues(Material fallback)
     {
         Shader shader = Resources.Load<Shader>("Maps/CapitalMarble");
@@ -165,6 +226,7 @@ public sealed class OverworldMap : MonoBehaviour
 
     private void OnDestroy()
     {
+        foreach (Sprite sprite in worksiteSprites) Destroy(sprite);
         foreach (Mesh mesh in meshes)
             Destroy(mesh);
         foreach (Material material in materials)

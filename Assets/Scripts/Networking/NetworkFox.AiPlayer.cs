@@ -82,17 +82,25 @@ public sealed partial class NetworkFox
         NetworkFox previous = aiTarget;
         aiTarget = null;
         float bestTarget = float.PositiveInfinity;
-        foreach (NetworkFox player in arena.Players)
+        if (arena.CombatWorld != null && arena.CombatWorld.TryGetTauntSource(CombatId, out NetworkFox taunter))
         {
-            if (!player.ArenaAlive || player.ArenaTeam == ArenaTeam) continue;
-            float distance = Vector2.Distance(player.TrialPosition, position);
-            bool visible = ArenaMap.Clear(position, player.TrialPosition);
-            if (!visible || distance > aiBalance.vision) continue;
-            if (visible)
-                aiThreats.Add(new AiThreat(player.TrialPosition, player.body.linearVelocity,
-                    Mathf.Clamp(AiRoleSkill(player.EquippedCombat, false)?.reach ?? 1.6f, 1.6f, 4f), false));
-            float score = distance + (visible ? 0f : 3f) - (player == previous ? 1f : 0f);
-            if (score < bestTarget) { bestTarget = score; aiTarget = player; }
+            aiTarget = taunter;
+        }
+        else
+        {
+            foreach (NetworkFox player in arena.Players)
+            {
+                if (!player.ArenaAlive || player.ArenaTeam == ArenaTeam) continue;
+                if (arena.CombatWorld != null && arena.CombatWorld.IsStealthed(player.CombatId)) continue;
+                float distance = Vector2.Distance(player.TrialPosition, position);
+                bool visible = ArenaMap.Clear(position, player.TrialPosition);
+                if (!visible || distance > aiBalance.vision) continue;
+                if (visible)
+                    aiThreats.Add(new AiThreat(player.TrialPosition, player.body.linearVelocity,
+                        Mathf.Clamp(AiRoleSkill(player.EquippedCombat, false)?.reach ?? 1.6f, 1.6f, 4f), false));
+                float score = distance + (visible ? 0f : 3f) - (player == previous ? 1f : 0f);
+                if (score < bestTarget) { bestTarget = score; aiTarget = player; }
+            }
         }
         if (aiTarget != null)
         { aiLastEnemyPosition = aiTarget.TrialPosition; aiEnemySeenUntil = now + 1.5d; }
@@ -379,6 +387,12 @@ public sealed partial class NetworkFox
                     return;
                 }
             }
+        }
+        if (arena.CombatWorld != null && arena.CombatWorld.CastBlocked(CombatId))
+        {
+            StopFormCharge();
+            CancelAiWorkshopCast();
+            return;
         }
         if (TryAiWorkshopSupport(arena, combat, now, shieldPressure)) return;
         if (TryAiShieldAction(arena, combat, now, shieldPressure, needsZone, shieldSupportValue)) return;

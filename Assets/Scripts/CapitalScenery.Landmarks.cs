@@ -40,17 +40,24 @@ internal static partial class CapitalScenery
             yield return (ParkCorner(CapitalLayout.Parks[park], ParkCornerSide(corner)), .75f + Pattern(seed) * .37f, seed, false);
         }
 
-        int index = 0;
-        float city = CapitalLayout.CityHalfWidth;
-        for (int y = -24; y <= 24; y++)
-        for (int x = -22; x <= 22; x++)
+    }
+
+    internal static IEnumerable<(Vector2 Point, float Scale, int Seed, bool Perimeter)> CountryTrees()
+    {
+        const float step = 8f;
+        int reach = Mathf.CeilToInt(CapitalLayout.BoundaryDistance / step);
+        for (int y = -reach; y <= reach; y++)
+        for (int x = -reach; x <= reach; x++)
         {
-            var point = new Vector2(x * 4.25f + Pattern(index++) * 2.28f, y * 3.85f + Pattern(index) * 1.72f);
-            if ((Mathf.Abs(point.x) < city + 3f && Mathf.Abs(point.y) < city + 3f)
-                || (Mathf.Abs(point.y) < 4.8f && Mathf.Abs(point.x) < CapitalLayout.BoundaryDistance + 7f)
-                || (Mathf.Abs(point.x) < 5.1f && Mathf.Abs(point.y) < CapitalLayout.BoundaryDistance + 7f))
-                continue;
-            yield return (point, 1.14f + Pattern(index + 5) * .95f, index, true);
+            int seed = (x + reach) * 137 + y + reach;
+            Vector2 p = new((x + Pattern(seed) * .8f) * step, (y + Pattern(seed + 97) * .8f) * step);
+            if (!CapitalLayout.Field.Contains(p) || Mathf.Max(Mathf.Abs(p.x), Mathf.Abs(p.y)) < CapitalLayout.CityHalfWidth + 4f
+                || Mathf.Min(Mathf.Abs(p.x), Mathf.Abs(p.y)) < 7f) continue;
+            bool clearing = false;
+            foreach (var site in ValleyMarket.Worksites)
+                if ((p - site.Position).sqrMagnitude < 15f * 15f) clearing = true;
+            if (clearing || Mathf.PerlinNoise(p.x * .029f + 32f, p.y * .029f + 32f) < (p.x < 0 ? .47f : .60f)) continue;
+            yield return (p, 1.12f + Pattern(seed + 5) * .85f, seed, true);
         }
     }
 
@@ -219,7 +226,9 @@ internal static partial class CapitalScenery
     {
         Column(mesh, p, LampBaseRadius, 0f, .19f, Slate, 8);
         Column(mesh, p, .061f, .18f, 1.33f, Timber, 8);
-        Column(mesh, p, .139f, 1.26f, 1.61f, Amber, 8);
+        Color glass = Amber;
+        glass.a = .125f;
+        Column(mesh, p, .139f, 1.26f, 1.61f, glass, 8);
         Facet(mesh, p, .22f, 1.61f, 1.83f, Basalt, 8, .046f);
         shadows.PrismShadow(CapitalLayout.Centered(p, .33f, .33f), 1.43f, .23f);
     }
@@ -272,7 +281,7 @@ internal static partial class CapitalScenery
         }
     }
 
-    private static void Tree(MapGeometry mesh, MapGeometry shadows, Vector2 p, float scale, int index, bool evergreen)
+    internal static void Tree(MapGeometry mesh, MapGeometry shadows, Vector2 p, float scale, int index, bool evergreen)
     {
         Color foliage = evergreen
             ? Color.Lerp(new Color32(36, 66, 63, 255), new Color32(66, 102, 78, 255), Pattern(index))

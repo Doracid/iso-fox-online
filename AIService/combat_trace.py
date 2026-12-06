@@ -3,9 +3,11 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import io
 import json
+from pathlib import Path
 import re
-from threading import RLock
+from threading import Lock, RLock
 import time
+from weakref import WeakValueDictionary
 
 from PIL import Image, ImageDraw
 
@@ -13,62 +15,117 @@ from PIL import Image, ImageDraw
 RUN_ID = re.compile(r"[a-f0-9]{32}\Z")
 IMAGE_FILE = re.compile(r"step-[0-9]+-[0-9]+\.(?:png|jpe?g|webp)\Z")
 IMAGE_TYPES = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}
-FILE_LOCK = RLock()
+FILE_LOCK = RLock()  # Kept for callers that import the old symbol.
+_LOCKS_GUARD = Lock()
+_FOLDER_LOCKS = WeakValueDictionary()
 MELEE_REVIEW_STEP = "AI 检查近战动作画面"
 MELEE_ART_GATE = "验收近战动作画面"
 
 
+def folder_lock(folder):
+    key = Path(folder).resolve()
+    with _LOCKS_GUARD:
+        lock = _FOLDER_LOCKS.get(key)
+        if lock is None:
+            lock = _FOLDER_LOCKS[key] = RLock()
+        return lock
+
+
+class _LockedStage(dict):
+    """Dict subclass synchronizing mutations against Trace.save() json.dumps()."""
+    def __init__(self, lock, *args, **kwargs):
+        self._lock = lock
+        super().__init__(*args, **kwargs)
+
+    def __setitem__(self, key, value):
+        with self._lock:
+            super().__setitem__(key, value)
+
+    def __delitem__(self, key):
+        with self._lock:
+            super().__delitem__(key)
+
+    def update(self, *args, **kwargs):
+        with self._lock:
+            super().update(*args, **kwargs)
+
+    def setdefault(self, key, default=None):
+        with self._lock:
+            return super().setdefault(key, default)
+
+    def pop(self, *args):
+        with self._lock:
+            return super().pop(*args)
+
+
 class Trace:
-    def __init__(self, folder, description, mode):
-        self.folder = folder
+    def __init__(self, folder, description, mode, *, existing=None):
+        self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
-        self.record = {"id": folder.name, "description": description, "mode": mode, "status": "running",
+        self._lock = folder_lock(self.folder)
+        self._started = time.monotonic()
+        self.record = existing if existing is not None else {"id": self.folder.name, "description": description, "mode": mode, "status": "running",
                        "created": datetime.now(timezone.utc).isoformat(), "steps": []}
         self.save()
 
     def save(self):
         temporary = self.folder / "trace.tmp"
         destination = self.folder / "trace.json"
-        with FILE_LOCK:
-            temporary.write_text(json.dumps(self.record, ensure_ascii=False), encoding="utf-8")
-            for delay in (.02, .05, .1):
+        with self._lock:
+            payload = json.dumps(self.record, ensure_ascii=False)
+            for delay in (.02, .05, .1, .2):
                 try:
+                    temporary.write_text(payload, encoding="utf-8")
                     temporary.replace(destination)
                     return
                 except PermissionError:
                     time.sleep(delay)
+            temporary.write_text(payload, encoding="utf-8")
             temporary.replace(destination)
 
     def finish(self, status, error=None):
-        self.record.update(status=status, error=error)
-        self.save()
+        with self._lock:
+            self.record.update(status=status, error=error)
+            self.save()
 
     @contextmanager
-    def step(self, title, *, model=None, messages=None, options=None):
-        with FILE_LOCK:
-            stage = {"index": len(self.record["steps"]), "title": title, "status": "running",
-                     "model": model, "messages": messages, "options": options, "images": []}
+    def step(self, title, *, model=None, messages=None, options=None, worker=None):
+        with self._lock:
+            started = time.monotonic()
+            stage = _LockedStage(
+                self._lock,
+                index=len(self.record["steps"]), title=title, status="running",
+                started_offset=round(started - self._started, 2),
+                model=model, messages=messages, options=options, images=[],
+            )
+            if worker is not None:
+                stage["worker"] = worker
             self.record["steps"].append(stage)
             self.save()
-        started = time.monotonic()
+        outcome = {}
+        failed = False
         try:
             yield stage
-        except Exception as error:
-            with FILE_LOCK:
-                stage.update(status="failed", error=str(error) if type(error).__module__ in
-                             ("drawn_animation", "server", "__main__", "workshop_form") else "处理失败，请查看本机服务日志。")
-                if getattr(error, "diagnostics", None):
-                    stage["diagnostics"] = error.diagnostics
-                if getattr(error, "retryable", False):
-                    stage["retryable"] = True
+        except BaseException as error:
+            failed = True
+            outcome.update(status="failed", error=str(error) if type(error).__module__ in
+                           ("drawn_animation", "server", "__main__", "workshop_form", "gen_scheduler", "api_adapters")
+                           else "处理失败，请查看本机服务日志。")
+            if getattr(error, "diagnostics", None):
+                outcome["diagnostics"] = error.diagnostics
+            if getattr(error, "retryable", False):
+                outcome["retryable"] = True
             raise
         else:
-            with FILE_LOCK:
-                stage["status"] = "ready"
+            outcome["status"] = "ready"
         finally:
-            with FILE_LOCK:
-                stage["elapsed"] = round(time.monotonic() - started, 2)
-                self.save()
+            with self._lock:
+                stage.update(outcome, elapsed=round(time.monotonic() - started, 2))
+                try:
+                    self.save()
+                except OSError:
+                    if not failed:
+                        raise
 
     def image(self, stage, name, raw):
         try:
@@ -79,7 +136,7 @@ class Trace:
                 size = list(image.size)
         except (OSError, Image.DecompressionBombError):
             return
-        with FILE_LOCK:
+        with self._lock:
             file = f"step-{stage['index']}-{len(stage['images'])}.{extension}"
             (self.folder / file).write_bytes(raw)
             stage["images"].append({"name": name, "file": file, "size": size})
@@ -87,8 +144,9 @@ class Trace:
 
 
 def read(folder):
+    folder = Path(folder)
     try:
-        with FILE_LOCK:
+        with folder_lock(folder):
             return json.loads((folder / "trace.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
@@ -126,7 +184,13 @@ def can_resume_design(record):
 
 
 def recent_records(folder):
-    for file in sorted(folder.glob("*/trace.json"), key=lambda file: file.stat().st_mtime, reverse=True):
+    entries = []
+    for file in Path(folder).glob("*/trace.json"):
+        try:
+            entries.append((file.stat().st_mtime, file))
+        except OSError:
+            continue
+    for _, file in sorted(entries, key=lambda item: item[0], reverse=True):
         record = read(file.parent)
         if record:
             yield record

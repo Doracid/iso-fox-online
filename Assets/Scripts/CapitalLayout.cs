@@ -3,7 +3,7 @@ using UnityEngine;
 
 internal static class CapitalLayout
 {
-    internal enum Activity { None, Trial, Arena }
+    internal enum Activity { None, Trial, Arena, BossRaid, Challenge, TowerDefense }
 
     internal const float PlazaRadius = 12f;
     internal const float WellRadius = 2.05f;
@@ -14,12 +14,13 @@ internal static class CapitalLayout
     internal const float HouseSpacing = 4.72f;
     internal const float AlleyWidth = 1.38f;
     internal const float CityHalfWidth = CivicHalfWidth + DistrictsPerAxis * DistrictSize * .5f;
-    internal const float BoundaryDistance = CityHalfWidth + 8f;
+    internal const float CityRoadEnd = CityHalfWidth + 8f;
+    internal const float BoundaryDistance = CityRoadEnd * 3f;
     internal static readonly Rect Field = Centered(Vector2.zero, 2f * BoundaryDistance, 2f * BoundaryDistance);
     internal static readonly Vector2 Spawn = new(0f, -18.5f);
     internal static readonly Rect Practice = Centered(new(-15f, 14f), 20f, 12f);
-    internal static readonly Rect PracticeReturn = Centered(new(-11f, 10.4f), 3.65f, 3.65f);
-    internal static readonly Rect Library = Centered(Practice.center + new Vector2(-2.6f, 1.15f), 11.7f, 7.45f);
+    internal static readonly Rect SurvivalTrial = Centered(new(-256f, 72f), 20f, 20f);
+    internal static readonly Rect Library = Centered(Practice.center + new Vector2(-3.55f, 1.15f), 11.7f, 7.45f);
     internal static readonly Rect LibrarySteps = Rect.MinMaxRect(Library.center.x - 4.8f, Library.yMin - 1.22f,
         Library.center.x + 4.8f, Library.yMin + .04f);
     internal static readonly Vector2 Cottage = new(14.35f, 6.55f);
@@ -49,13 +50,28 @@ internal static class CapitalLayout
     internal static readonly Rect[] Avenues = BuildAvenues();
     internal static readonly Rect[] Boulevards =
     {
-        Rect.MinMaxRect(-BoundaryDistance - 3f, -3.3f, -8.6f, 3.3f),
-        Rect.MinMaxRect(8.6f, -3.3f, BoundaryDistance + 3f, 3.3f),
-        Rect.MinMaxRect(-3.3f, -BoundaryDistance - 3f, 3.3f, -8.6f),
-        Rect.MinMaxRect(-3.3f, Temple.yMax + 1.1f, 3.3f, BoundaryDistance + 3f),
+        Rect.MinMaxRect(-CityRoadEnd - 3f, -3.3f, -8.6f, 3.3f),
+        Rect.MinMaxRect(8.6f, -3.3f, CityRoadEnd + 3f, 3.3f),
+        Rect.MinMaxRect(-3.3f, -CityRoadEnd - 3f, 3.3f, -8.6f),
+        Rect.MinMaxRect(-3.3f, Temple.yMax + 1.1f, 3.3f, CityRoadEnd + 3f),
         Rect.MinMaxRect(-3.3f, Temple.yMax + 1.1f, 8f, Temple.yMax + 4.6f),
         Rect.MinMaxRect(4.63f, 8.6f, 8f, Temple.yMax + 4.6f)
     };
+
+    internal static readonly Rect[] CountryRoads = BuildCountryRoads();
+    private static Rect[] BuildCountryRoads()
+    {
+        var roads = new List<Rect>();
+        foreach (Vector2 outward in GateDirections)
+        {
+            float length = BoundaryDistance - CityRoadEnd;
+            Vector2 center = outward * (CityRoadEnd + length * .5f);
+            roads.Add(outward.x == 0 ? Centered(center, 6f, length) : Centered(center, length, 6f));
+        }
+        foreach (var site in ValleyMarket.Worksites)
+            roads.Add(Centered(new Vector2(site.Position.x, site.Position.y * .5f), 3.6f, Mathf.Abs(site.Position.y)));
+        return roads.ToArray();
+    }
 
     internal static readonly Rect[] Parks =
     {
@@ -70,18 +86,27 @@ internal static class CapitalLayout
     internal static readonly Rect[] Shops =
     {
         Centered(new(-20.2f, -8.05f), 3.6f, 3.4f), Centered(new(16.2f, -5.35f), 3.8f, 3.6f),
-        Centered(new(11f, 12.7f), 3.4f, 3.5f)
+        Centered(new(10.8f, 14.4f), 3.4f, 3.5f)
     };
 
     // Stable entrance slots; append new ones rather than renumbering return links.
-    internal const int TrialEntrance = 0, ArenaEntrance = 1;
-    internal const float EntranceRadius = 3.15f;
+    internal const int TrialEntrance = 0, ArenaEntrance = 1, RaidEntrance = 2, ChallengeEntrance = 3, TdEntrance = 4;
+    internal const float EntranceRadius = 3.15f, EntranceSeconds = 3f;
     internal static readonly (Vector2 Center, Activity Mode)[] Entrances =
     {
         (new(-6.55f, -26f), Activity.Trial), (new(28f, 6.55f), Activity.Arena),
-        (new(-29f, 6.55f), Activity.None), (new(6.55f, 42f), Activity.None),
-        (new(46f, -6.55f), Activity.None)
+        (new(-29f, 6.55f), Activity.BossRaid), (new(6.55f, 42f), Activity.Challenge),
+        (new(46f, -6.55f), Activity.TowerDefense)
     };
+
+    internal static Vector2 TdPortal => Entrances[TdEntrance].Center;
+
+    internal static Vector2 RaidReturn(int index)
+    {
+        Vector2 entrance = Entrances[RaidEntrance].Center;
+        return new Vector2(entrance.x + (index % 4 - 1.5f) * .85f,
+            entrance.y - EntranceRadius - .95f - index / 4 * .85f);
+    }
 
     internal static bool InsideEntrance(int slot, Vector2 position)
         => (position - Entrances[slot].Center).sqrMagnitude <= EntranceRadius * EntranceRadius;

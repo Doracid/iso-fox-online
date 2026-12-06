@@ -1,12 +1,21 @@
 const $ = id => document.getElementById(id);
 
-const STATUS_LABELS = { running: "生成中", ready: "已完成", failed: "失败" };
+const STATUS_LABELS = { queued: "排队中", running: "生成中", ready: "已完成", failed: "失败" };
 const MODE_LABELS = {
   workshop_demo: "网页 · 离线演示",
   workshop_lab: "网页 · 真实模型",
   workshop_game: "游戏 · 工坊生成",
   workshop_room: "房间 · 队友工坊",
 };
+const WORKER_LABELS = {
+  coordinator: "协调模型",
+  base_art: "30帧底图",
+  action_director: "动作分镜",
+  melee_art: "近战动作",
+  ranged_art: "远程动作",
+  main: "主流程",
+};
+const WORKER_ORDER = ["coordinator", "base_art", "action_director", "melee_art", "ranged_art", "main"];
 const FACING_NAMES = ["向下", "右下", "向右", "右上", "向上", "左上", "向左", "左下"];
 const EFFECT_KEYS = [
   ["blink", "瞬移"],
@@ -35,7 +44,9 @@ let pollTimer = null;
 let submitting = false;
 let historyFingerprint = "";
 let animRaf = 0;
+let animGen = 0;
 let animPaused = false;
+let userPickedStep = false;
 let darkBackdrop = true;
 let activeAnimTab = "idle";
 let stageSheets = {};
@@ -428,12 +439,13 @@ function renderSpriteStage(run) {
     darkBackdrop ? "背景：月夜深蓝石砖网格（检验夜战轮廓清晰度）" : "背景：浅色画布（检验边缘去底干净度）",
   ];
   const anchorInfo = isAttack ? stageAnchors[activeAnimTab] : null;
-  if (anchorInfo) {
+  if (anchorInfo && typeof anchorInfo.eventFrame === "number") {
     metaLines.push(`释放峰值帧：第 ${anchorInfo.eventFrame + 1} 帧（十字准星为 AI 定位释放点）`);
   }
   $("stage-meta").replaceChildren(...metaLines.map(line => el("div", "", line)));
 
   cancelAnimationFrame(animRaf);
+  const myGen = ++animGen;
   const atlas = new Image();
   const mainCtx = $("stage-canvas").getContext("2d");
   const fxCtx = $("effect-canvas").getContext("2d");
@@ -441,8 +453,10 @@ function renderSpriteStage(run) {
   fxCtx.imageSmoothingEnabled = false;
 
   atlas.onload = () => {
+    if (myGen !== animGen) return;
     let lastTick = -1;
     const draw = now => {
+      if (myGen !== animGen) return;
       const dir = Number($("stage-facing").value) || 0;
       const flip = dir > 4;
       const row = flip ? 8 - dir : dir;
@@ -460,7 +474,7 @@ function renderSpriteStage(run) {
       if (anchorInfo && col === anchorInfo.eventFrame && anchorInfo.anchors[row]) {
         const pt = anchorInfo.anchors[row];
         const ax = pt.x * 156;
-        const ay = pt.y * 156;
+        const ay = (1 - pt.y) * 156;
         mainCtx.strokeStyle = "#7af2fa";
         mainCtx.lineWidth = 2;
         mainCtx.beginPath();
@@ -516,7 +530,9 @@ function renderStepInspector(run, step) {
   panel.hidden = false;
   $("step-title").textContent = `${step.index + 1}. ${step.title}`;
   const meta = [];
+  if (step.worker) meta.push(`子 Agent：${WORKER_LABELS[step.worker] || step.worker}`);
   if (step.model) meta.push(`模型：${step.model}`);
+  if (typeof step.started_offset === "number") meta.push(`起点：+${step.started_offset.toFixed(2)}s`);
   if (typeof step.elapsed === "number") meta.push(`耗时：${step.elapsed.toFixed(2)}s`);
   $("step-meta").textContent = meta.join(" · ");
   const badge = $("step-badge");
@@ -569,6 +585,26 @@ function renderStepInspector(run, step) {
   body.replaceChildren(...blocks);
 }
 
+function safeNum(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+function packLaneIntervals(entries, scale) {
+  const rowEnds = [];
+  return entries.map(entry => {
+    const start = entry.start;
+    const end = start + Math.max(entry.dur, scale * 0.025);
+    let row = rowEnds.findIndex(lastEnd => lastEnd <= start + 1e-6);
+    if (row === -1) {
+      row = rowEnds.length;
+      rowEnds.push(end);
+    } else {
+      rowEnds[row] = end;
+    }
+    return { ...entry, row };
+  });
+}
+
 function renderRun(run) {
   currentRun = run;
   $("stage-empty").hidden = true;
@@ -599,10 +635,71 @@ function renderRun(run) {
   showError("run-error", run.error || "");
 
   const steps = run.steps || [];
-  const totalSec = steps.reduce((acc, s) => acc + (typeof s.elapsed === "number" ? s.elapsed : 0), 0);
-  $("run-elapsed").textContent = steps.length ? `共 ${steps.length} 步 · 累计 ${totalSec.toFixed(1)}s` : "";
+  let wallMax = 0;
+  let totalSec = 0;
+  for (const s of steps) {
+    const start = safeNum(s.started_offset);
+    const dur = safeNum(s.elapsed);
+    wallMax = Math.max(wallMax, start + dur);
+    totalSec += dur;
+  }
+  $("run-elapsed").textContent = steps.length
+    ? (wallMax > 0 ? `共 ${steps.length} 步 · 总耗时 ${wallMax.toFixed(1)}s（各路累计 ${totalSec.toFixed(1)}s）`
+                   : `共 ${steps.length} 步 · 累计 ${totalSec.toFixed(1)}s`)
+    : "";
 
   if (selectedStepIdx >= steps.length) selectedStepIdx = Math.max(0, steps.length - 1);
+  const lanesHost = $("worker-lanes");
+  if (lanesHost) {
+    const hasWorkers = steps.some(s => s.worker || (typeof s.started_offset === "number" && Number.isFinite(s.started_offset)));
+    lanesHost.hidden = !steps.length || !hasWorkers;
+    if (lanesHost.hidden) {
+      lanesHost.replaceChildren();
+    } else {
+      const grouped = new Map();
+      steps.forEach((step, idx) => {
+        const key = step.worker || "main";
+        if (!grouped.has(key)) grouped.set(key, []);
+        grouped.get(key).push({ step, idx, start: safeNum(step.started_offset), dur: safeNum(step.elapsed) });
+      });
+      const scale = Math.max(wallMax, 0.05);
+      const keys = [...grouped.keys()].sort((a, b) => {
+        const ia = WORKER_ORDER.indexOf(a);
+        const ib = WORKER_ORDER.indexOf(b);
+        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      });
+      lanesHost.replaceChildren(...keys.map(key => {
+        const row = el("div", "lane-row");
+        row.append(el("span", "lane-name", WORKER_LABELS[key] || key));
+        const track = el("div", "lane-track");
+        const packed = packLaneIntervals(grouped.get(key), scale);
+        const rowCount = packed.reduce((m, e) => Math.max(m, e.row + 1), 1);
+        track.style.height = `${rowCount * 22}px`;
+        for (const { step, idx, start, dur, row: subRow } of packed) {
+          const bar = el("button", "lane-bar" + (idx === selectedStepIdx ? " active" : ""), step.title);
+          bar.type = "button";
+          bar.dataset.worker = key;
+          bar.dataset.status = step.status;
+          if (idx === selectedStepIdx) bar.setAttribute("aria-current", "step");
+          const rawWidth = ((dur || scale * 0.03) / scale) * 100;
+          const widthPct = Math.max(2.5, Math.min(100, rawWidth));
+          const leftPct = Math.max(0, Math.min(100 - widthPct, (start / scale) * 100));
+          bar.style.top = `${2 + subRow * 22}px`;
+          bar.style.left = `${leftPct.toFixed(2)}%`;
+          bar.style.width = `${widthPct.toFixed(2)}%`;
+          bar.title = `${WORKER_LABELS[key] || key} · ${step.title}（+${start.toFixed(2)}s, ${dur.toFixed(2)}s）`;
+          bar.addEventListener("click", () => {
+            userPickedStep = true;
+            selectedStepIdx = idx;
+            renderRun(currentRun);
+          });
+          track.append(bar);
+        }
+        row.append(track);
+        return row;
+      }));
+    }
+  }
   $("step-tabs").replaceChildren(...steps.map((step, idx) => {
     const li = el("li");
     const btn = el("button", "step-btn" + (idx === selectedStepIdx ? " active" : ""));
@@ -611,9 +708,11 @@ function renderRun(run) {
       el("span", `step-dot ${step.status}`),
       el("span", "step-idx", `#${idx + 1}`),
       el("span", "step-name", step.title),
+      ...(step.worker ? [el("span", "step-worker", WORKER_LABELS[step.worker] || step.worker)] : []),
       el("span", "step-time", typeof step.elapsed === "number" ? `${step.elapsed.toFixed(1)}s` : "…")
     );
     btn.addEventListener("click", () => {
+      userPickedStep = true;
       selectedStepIdx = idx;
       renderRun(currentRun);
     });
@@ -627,19 +726,24 @@ function renderRun(run) {
 
 async function selectRun(runId, shouldPoll = false) {
   clearTimeout(pollTimer);
+  const switching = selectedRunId !== runId;
   selectedRunId = runId;
+  if (switching) userPickedStep = false;
   try {
-    const run = await api(`/api/workshop/runs/${runId}`);
-    if (run.status === "running" && run.steps && run.steps.length) {
+    const run = await api(`/api/workshop/runs/${encodeURIComponent(runId)}`);
+    if (runId !== selectedRunId) return;
+    const active = run.status === "running" || run.status === "queued";
+    if (active && !userPickedStep && run.steps && run.steps.length) {
       selectedStepIdx = run.steps.length - 1;
     }
     renderRun(run);
     await refreshHistory();
-    if (shouldPoll || run.status === "running") {
+    if (runId !== selectedRunId) return;
+    if (active) {
       pollTimer = setTimeout(() => selectRun(runId, true), 1500);
     }
   } catch (err) {
-    showError("run-error", err.message);
+    if (runId === selectedRunId) showError("run-error", err.message);
   }
 }
 
@@ -666,6 +770,7 @@ async function init() {
 
   try {
     options = await api("/api/workshop/options");
+    if ($("model-coordinator")) $("model-coordinator").textContent = options.coordinator || options.planner || "未配置";
     $("model-planner").textContent = options.planner || "未配置";
     $("model-drawing").textContent = options.drawing_label || options.drawing || "未配置";
     const badge = $("service-badge");
@@ -724,8 +829,12 @@ async function init() {
   });
 
   updateButtons();
-  const runs = await refreshHistory();
-  if (runs.length) selectRun(runs[0].id, runs[0].status === "running");
+  try {
+    const runs = await refreshHistory();
+    if (runs.length) selectRun(runs[0].id, runs[0].status === "running" || runs[0].status === "queued");
+  } catch (err) {
+    showError("form-error", err.message);
+  }
 }
 
 init();

@@ -15,22 +15,39 @@ SIZE = (COLUMNS * CELL, ROWS * CELL)
 MODE = "drawn-fox-sheet"
 NEUTRAL_REFERENCE = Path(__file__).resolve().parent / "sprite_lab/neutral-reference.png"
 ROLE_MARKER = "{{角色描述}}"
+FACING_CONTRACT = (
+    "【固定屏幕朝向，优先于外观描述里的歪头、回头或展示姿势】\n"
+    "所有方向都按最终图片的屏幕坐标判断：右是画面右边（x 增大），下是画面下边（y 增大）。"
+    "不是角色自己的左右，也不是世界地图的方位。这不是转身展示图；每一行是一条朝向固定的动作时间轴。\n"
+    "从上到下五行的朝向必须严格为：\n"
+    "第 1 行 ↓ down：正面向下，头部与胸腹正朝镜头，鼻子或喙居中，不偏向画面左右。\n"
+    "第 2 行 ↘ down_right：斜前方右下视角，头、鼻子或喙明确指向画面右下，能看见胸腹与一侧身体。"
+    "角色的前端在画面右下，后端在画面左上。\n"
+    "第 3 行 → right：严格向画面右边的侧面，鼻子、喙或其他前端在右，身体后端在左，不能画成正脸。\n"
+    "第 4 行 ↗ up_right：斜后方右上视角，头和身体明确指向画面右上，以背部与一侧身体为主，"
+    "后端在画面左下；不能与第 2 行的正面三分之四视角混用。\n"
+    "第 5 行 ↑ up：背面向上，正背对镜头，看见后脑与背部，不展示正脸或胸腹。\n"
+    "同一行所有含角色的格子中，头、鼻/喙、胸背和躯干始终锁定该行方向。"
+    "手脚、翅膀、尾巴可以运动，角色不能借动作左右转脸、转身、换观察侧或转回正面。"
+    "尤其第 2、3、4 行的鼻/喙与身体前端始终朝画面右侧。\n"
+    "游戏会把第 2、3、4 行分别水平镜像成左下、向左、左上；因此这三行只画右向源帧，"
+    "不要自行绘制左向帧，也不要在一行里混排左右方向。方向箭头、英文、行号只是说明，成图不画文字、箭头或格线。"
+)
+MOVEMENT_CONTRACT = (
+    "每行第 1、2 格是同一固定朝向的轻微呼吸待机，第 3、4、5、6 格是沿该行面朝方向前进的原地移动循环。"
+    "步态或振翅相位逐帧变化，身体在格内保持居中，第 6 格自然接回第 3 格。"
+    "前两格与后四格的头和身体朝向完全一致；走路不是转身，不能把动作变化画成朝向变化。"
+    "交稿前逐格自查五行朝向，特别检查右下与右上、正面与侧面，以及同一行六格是否始终面向同一个屏幕方向。"
+)
 GENERIC_PROMPT = (
     "将参考图的 30 个灰块逐一替换成「{{角色描述}}」的 ISO 像素精灵。保持 5 行 6 列，"
     "每格一个完整角色，居中，四周留空。各帧保持同样的原创外观、比例和略俯视的机位。\n\n"
-    "从上到下，五行分别画同一个角色的五个朝向。每行的整只角色在六帧里保持朝向一致。\n"
-    "第 1 行向下，正面直朝镜头。\n"
-    "第 2 行向右下，从斜前方看见正面和侧面。\n"
-    "第 3 行向右，正侧面，角色的正前方指向画面右边。\n"
-    "第 4 行向右上，从斜后方看见背面和侧面。\n"
-    "第 5 行向上，正背对镜头，只看见背面。\n\n"
-    "每行前 2 帧待机，后 4 帧画出适合该角色的连续移动。移动姿势逐帧变化，第 6 帧自然接回第 3 帧。"
+    + FACING_CONTRACT + "\n\n" + MOVEMENT_CONTRACT + "\n"
     "成图只保留 30 个精灵，背景透明。"
 )
 RULE = (
     "根据玩家描述设计原创角色的像素精灵表。严格填满 5 行 6 列，每格一个完整角色、一个动作瞬间。"
-    "五行从上到下依次为正面向下、斜向右下、侧面向右、斜向右上、背面向上。"
-    "同一行里，头和身体始终保持该行朝向。每行第 1、2 格是待机，第 3 至 6 格依次组成一个连续的移动循环。"
+    + FACING_CONTRACT + "\n" + MOVEMENT_CONTRACT + "\n"
     "输出透明背景，格外留空。"
 )
 FACINGS = ("down", "down_right", "right", "up_right", "up")
@@ -105,7 +122,11 @@ def effect_tile(crop, keep_opaque):
                                         color=(0, 0, 0, 0)), border=1)
 
 
-def slice_sheet(raw, *, square_canvas=False, fit_canvas=False, attack=False, recover_effects=False):
+class NoUsableEffectCells(ArtError):
+    pass
+
+
+def slice_sheet(raw, *, square_canvas=False, fit_canvas=False, attack=False, recover_effects=False, reuse_nearby_effects=False):
     image = read_source_image(raw)
     ratio = image.width / image.height
     square = square_canvas and abs(ratio - 1) <= 0.025
@@ -130,7 +151,7 @@ def slice_sheet(raw, *, square_canvas=False, fit_canvas=False, attack=False, rec
                         tile = tile.resize((CELL - 2, CELL - 2), Image.Resampling.NEAREST)
             except ArtError as error:
                 detail = f"第 {row + 1} 行第 {column + 1} 格：{error}"
-                if not effect_cell or not recover_effects:
+                if not effect_cell or not (recover_effects or reuse_nearby_effects):
                     raise ArtError(detail) from error
                 effect_errors[row] = detail
                 tile = None
@@ -140,6 +161,14 @@ def slice_sheet(raw, *, square_canvas=False, fit_canvas=False, attack=False, rec
         if len(movement) < 2:
             raise ArtError(f"第 {row + 1} 行的动作帧完全相同。")
         cells.append(tiles)
+    if reuse_nearby_effects and effect_errors:
+        valid = [row for row in range(ROWS) if row not in effect_errors]
+        if not valid:
+            raise NoUsableEffectCells("五个朝向全部缺少可用特效格：" + effect_errors[0])
+        for row in effect_errors:
+            nearest = min(valid, key=lambda other: abs(row - other))
+            cells[row][-1] = cells[nearest][-1].copy()
+        return cells, {}
     return cells, effect_errors
 
 
@@ -211,7 +240,9 @@ def fill_effect_cells(cells, missing, raw, columns, rows):
 def review_prompt(description):
     return (
         f"核对这张角色精灵表是否符合玩家描述 {json.dumps(description, ensure_ascii=False)}。"
-        "报告实际角色数量和每格实际朝向，先从左到右再从上到下。只按头和身体判断，朝向不清楚填 unclear。"
+        "报告实际角色数量和每格实际朝向，先从左到右再从上到下。以图片屏幕坐标为准，右是画面右侧。"
+        "逐格按鼻/喙或其他身体前端的指向，以及可见胸腹还是后背判断；不按步态、尾巴、翅膀或行号猜测。"
+        "同一行若待机和移动帧发生转身，必须分别报告实际方向，不能直接复制期望方向。朝向不清楚填 unclear。"
         "命名 down 正面、down_right 前侧向右、right 右侧、up_right 后侧向右、up 正背、"
         "down_left 前侧向左、left 左侧、up_left 后侧向左。判断前两格是否待机、后四格是否构成符合该角色的移动循环。"
         "只返回 JSON，字段 sprite_count 为整数，frame_facings 为按行分组的字符串数组，"

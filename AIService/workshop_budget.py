@@ -253,6 +253,9 @@ def _resolve_mechanic(eff_node, trig_node):
         14: "wave", 15: "trap", 16: "pull", 17: "heal", 18: "haste", 19: "power",
         20: "quick", 21: "root", 22: "mark", 23: "cripple", 24: "bomb", 25: "drain",
         26: "recall", 27: "bloodpact", 28: "whiffbacklash", 29: "vulnerable", 30: "friendlyfire",
+        31: "taunt", 32: "silence", 33: "chill", 34: "freeze", 35: "tether", 36: "purge",
+        37: "reflect", 38: "blind", 39: "fear", 40: "stealth", 41: "conductive", 42: "oiled",
+        43: "thorns", 44: "soul_link", 45: "stasis", 46: "magnetize", 47: "contagion",
     }
     kind = kind_map.get(etype, "none")
     ttype = trig_node["type"]
@@ -266,16 +269,17 @@ def _resolve_mechanic(eff_node, trig_node):
         trig_hp = 0.0
     trig_cd = (tparam.get("triggerCooldown", 0.0) or 12.0) if ttype == 10 else 0.0
 
-    if etype in (5, 8, 26, 27, 28, 29, 30):
+    is_self_cast_trigger = t_kind in ("release", "catch", "onKill", "onDodge", "onShieldBreak", "lowSelfHp", "onHurtN")
+    if etype in (5, 8, 26, 27, 28, 29, 30, 37, 40, 43):
         target = "self"
     elif etype in (6, 7):
         target = "hit"
     elif etype == 9:
         target = "ally"
-    elif etype == 24:
-        target = "ally" if t_kind == "ally" else (
-            "self" if t_kind in ("release", "catch", "onKill", "onDodge", "onShieldBreak", "lowSelfHp", "onHurtN") else None
-        )
+    elif etype in (24, 44, 45):
+        target = "ally" if t_kind == "ally" else ("self" if is_self_cast_trigger else None)
+    elif etype == 46:
+        target = "self" if is_self_cast_trigger else None
     else:
         target = None
 
@@ -295,13 +299,19 @@ def _resolve_mechanic(eff_node, trig_node):
     drain_pct = p.get("drainPercent", 0.0) or 30.0
     pact_pct = p.get("pactPercent", 0.0) or (10.0 if etype == 27 else 35.0)
 
-    duration = 0.0 if etype in (4, 5, 6, 7, 10, 17, 25, 27, 30) else (
+    duration = 0.0 if etype in (4, 5, 6, 7, 10, 17, 25, 27, 30, 36) else (
         support_sec if etype in (18, 19, 20) else float(p.get("effectSeconds", 2.0))
     )
     interval = float(p.get("interval", 1.0)) if etype in (1, 2, 12, 13, 16) else 0.0
     radius = heal_rad if etype == 17 else (
         buff_rad if etype in (18, 19, 20) else (
-            float(p.get("radius", 3.6)) / 3.0 if etype == 14 else float(p.get("radius", 1.0))
+            float(p.get("radius", 3.6)) / 3.0 if etype == 14 else (
+                (float(p.get("radius", 0.0)) or 3.2) if etype == 35 else (
+                    (float(p.get("radius", 0.0)) or 3.5) if etype == 46 else (
+                        (float(p.get("radius", 0.0)) or 2.5) if etype == 47 else float(p.get("radius", 1.0))
+                    )
+                )
+            )
         )
     )
     damage = float(p.get("tickDamage", 0.0)) if etype in (1, 2, 4, 12, 13, 14, 15, 22, 24) else 0.0
@@ -323,6 +333,14 @@ def _resolve_mechanic(eff_node, trig_node):
         strength = float(p.get("recallHealPercent", 0.0)) / 100.0
     elif etype in (27, 29):
         strength = pact_pct / 100.0
+    elif etype == 33:
+        strength = (float(p.get("slow", 0.0)) or 30.0) / 100.0
+    elif etype == 40:
+        strength = _clamp(float(p.get("supportPercent", 0.0)), 0.0, 50.0) / 100.0
+    elif etype == 43:
+        strength = (float(p.get("supportPercent", 0.0)) or 35.0) / 100.0
+    elif etype == 44:
+        strength = (float(p.get("supportPercent", 0.0)) or 50.0) / 100.0
     else:
         strength = 0.0
 
@@ -769,6 +787,40 @@ def _evaluate_version(design, skills, passives, limits, mults, enhanced_flight):
             w, pw = 8.5, drain_heal_per_cast(sk, strength) / 6.0 * rate(1.1)
         elif k == "recall":
             w, pw = 9.0, (1.0 + 2.2 * strength) * (0.75 + 0.25 * dur / 2.2) * _floor_rate(3.6 / ec)
+        elif k == "taunt":
+            w, pw = 8.5, dur / 2.0 * rate(2.8) * (1.0 + 0.25 * (pr - 1.0))
+        elif k == "silence":
+            w, pw = 11.0, dur / 1.2 * rate(2.4) * pr
+        elif k == "chill":
+            w, pw = 7.2, (strength if strength > 0 else 0.30) / 0.30 * dur / 2.2 * rate(1.4) * (1.0 + 0.25 * (pr - 1.0))
+        elif k == "freeze":
+            w, pw = 15.5, dur / 0.85 * rate(2.2) * pr
+        elif k == "tether":
+            w, pw = 13.5, dur / 2.5 * (3.5 / max(1.5, eff["radius"] if eff["radius"] > 0 else 3.2)) * rate(2.6) * pr
+        elif k == "purge":
+            w, pw = 8.4, rate(3.2) * (1.0 + 0.20 * (pr - 1.0))
+        elif k == "reflect":
+            w, pw = 12.5, dur / 1.0 * rate(4.0)
+        elif k == "blind":
+            w, pw = 8.0, dur / 1.8 * rate(2.2) * (1.0 + 0.25 * (pr - 1.0))
+        elif k == "fear":
+            w, pw = 12.0, dur / 1.0 * rate(2.4) * pr
+        elif k == "stealth":
+            w, pw = 11.5, (1.0 + 1.4 * strength) * dur / 2.2 * rate(4.2)
+        elif k == "conductive":
+            w, pw = 5.5, dur / 3.0 * rate(1.8) * (1.0 + 0.20 * (pr - 1.0))
+        elif k == "oiled":
+            w, pw = 6.0, dur / 3.0 * rate(1.8) * (1.0 + 0.20 * (pr - 1.0))
+        elif k == "thorns":
+            w, pw = 10.5, (strength if strength > 0 else 0.35) / 0.35 * dur / 2.8 * rate(4.0)
+        elif k == "soul_link":
+            w, pw = 9.5, (strength if strength > 0 else 0.50) / 0.50 * dur / 3.5 * rate(4.5)
+        elif k == "stasis":
+            w, pw = 12.0, dur / 1.8 * rate(4.8)
+        elif k == "magnetize":
+            w, pw = 8.8, dur / 2.5 * area(3.0) * rate(3.2)
+        elif k == "contagion":
+            w, pw = 8.2, dur / 3.5 * (0.65 + 0.35 * area(2.5)) * rate(2.8)
 
         if k in ("blast", "bomb") and (damage > limits.blast_damage or eff["radius"] > limits.blast_radius):
             issue = issue or f"竞技爆炸最多 {limits.blast_damage:g} 伤害、{limits.blast_radius:.2f} 格半径"
@@ -1226,7 +1278,7 @@ def _prune_orphan_nodes(design):
         if drop:
             nodes[:] = [n for n in nodes if n["id"] not in drop]
             changed = True
-    design["appearanceOnly"] = len(nodes) == 0
+    design["appearanceOnly"] = not any(node["kind"] != 6 for node in nodes)
 
 
 def fit_design_to_budget(design, limit=DEFAULT_LIMIT, tuning_wire=""):
@@ -1295,6 +1347,8 @@ def fit_design_to_budget(design, limit=DEFAULT_LIMIT, tuning_wire=""):
                     p["radius"] = round(max(min_r, float(p["radius"]) * (1.0 - step * 0.45)), 2)
                 if et in (21, 23) and float(p["effectSeconds"]) > 0.35:
                     p["effectSeconds"] = round(max(0.35, float(p["effectSeconds"]) * (1.0 - step * 0.7)), 2)
+                if et >= 31 and et != 36 and float(p["effectSeconds"]) > 0.5:
+                    p["effectSeconds"] = round(max(0.5, float(p["effectSeconds"]) * (1.0 - step * 0.65)), 2)
                 if et == 5 and float(p["moveDistance"]) > 2.0:
                     p["moveDistance"] = round(max(2.0, float(p["moveDistance"]) * (1.0 - step * 0.5)), 2)
         _clamp_competitive_caps(fitted, limits)

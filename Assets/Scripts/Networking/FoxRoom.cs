@@ -36,12 +36,27 @@ public sealed partial class FoxRoom : MonoBehaviour
     public Mode ConnectionMode { get; private set; }
     public string ShareValue { get; private set; } = string.Empty;
     public bool IsHost { get; private set; }
-    internal bool LocalPlayerInArena => manager.LocalClient?.PlayerObject?.GetComponent<NetworkFox>()?.InMatchArena == true;
+    internal bool LocalPlayerInArena => LocalFox is { } fox && (fox.InMatchArena || fox.InTdMatch || fox.IsInSurvivalTrial);
+    internal bool LocalPlayerInChallenge => LocalFox?.IsInChallenge == true;
+    private NetworkFox LocalFox => manager.LocalClient?.PlayerObject?.GetComponent<NetworkFox>();
     internal int SkillPointLimit => arena.SkillPointLimit;
     internal bool ArenaFreeMode => arena.FreeMode;
-    internal bool CanConfigureArenaRules => State == Stage.InRoom && IsHost && arena.CanSetRoomRules;
+    internal byte RaidMaxRounds => arena.RaidMaxRoundsConfig;
+    internal ushort RaidBlessingMask => arena.RaidBlessingMaskConfig;
+    internal ushort RaidPrepTimeout => arena.RaidPrepTimeoutConfig;
+    internal bool RaidBossIncarnation => arena.RaidBossIncarnationConfig;
+    internal byte RaidAiPersonality => arena.RaidAiPersonalityConfig;
+    internal byte RaidAiHeroCount => arena.RaidAiHeroCountConfig;
+    internal bool CanConfigureArenaRules => State == Stage.InRoom && IsHost && arena.CanSetRoomRules && TdMatchManager.Active?.HasActiveRound != true;
     internal bool SetArenaFreeMode(bool free) => CanConfigureArenaRules && arena.TrySetFreeMode(free);
     internal bool SetSkillPointLimit(int limit) => CanConfigureArenaRules && arena.TrySetSkillPointLimit(limit);
+    internal bool SetBossClient(ulong clientId) => CanConfigureArenaRules && arena.TrySetBossClient(clientId);
+    internal bool SetRaidMaxRounds(byte rounds) => CanConfigureArenaRules && arena.TrySetRaidMaxRounds(rounds);
+    internal bool SetRaidBlessingMask(ushort mask) => CanConfigureArenaRules && arena.TrySetRaidBlessingMask(mask);
+    internal bool SetRaidPrepTimeout(ushort seconds) => CanConfigureArenaRules && arena.TrySetRaidPrepTimeout(seconds);
+    internal bool SetRaidBossIncarnation(bool enabled) => CanConfigureArenaRules && arena.TrySetRaidBossIncarnation(enabled);
+    internal bool SetRaidAiPersonality(byte personality) => CanConfigureArenaRules && arena.TrySetRaidAiPersonality(personality);
+    internal bool SetRaidAiHeroCount(byte count) => CanConfigureArenaRules && arena.TrySetRaidAiHeroCount(count);
     internal bool PublishBalanceTuning(string wire) => State == Stage.InRoom && IsHost && arena.TryPublishBalanceTuning(wire);
 
     public bool HasRelayProject
@@ -76,10 +91,12 @@ public sealed partial class FoxRoom : MonoBehaviour
     private void Awake()
     {
         manager = GetComponent<NetworkManager>();
-        manager.NetworkConfig.ProtocolVersion = 59;
+        manager.NetworkConfig.ProtocolVersion = 62;
         arena = GetComponent<MatchArena>();
         if (arena == null)
             arena = gameObject.AddComponent<MatchArena>();
+        gameObject.AddComponent<ChallengeStage>().Initialize();
+        gameObject.AddComponent<TdMatchManager>();
         transport = GetComponent<UnityTransport>();
         manager.ConnectionApprovalCallback = Approve;
         manager.OnClientConnectedCallback += OnConnected;

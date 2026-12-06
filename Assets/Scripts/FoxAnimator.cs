@@ -32,13 +32,22 @@ public sealed class FoxAnimator : MonoBehaviour
     private double attackStartedAt;
     private float attackTimeScale;
     private double attackHeldUntil;
-    private Vector3 restingPosition;
+    private Vector3 baseLocalPosition;
+    private Vector3 clawOffset;
+    private Vector3 elevationOffset;
     private Vector3 restingScale;
     private float restingAnimatorSpeed;
     private bool holdingClawPose;
     internal Quaternion ArtRotation => artwork.transform.rotation;
     internal SpriteRenderer Artwork => artwork;
     internal FormAtlas ShopForm => form;
+
+    internal void SetElevationOffset(Vector3 localOffset)
+    {
+        elevationOffset = localOffset;
+        if (artwork != null)
+            artwork.transform.localPosition = baseLocalPosition + clawOffset + elevationOffset;
+    }
 
     internal void SetBodyVisible(bool visible)
     {
@@ -96,7 +105,8 @@ public sealed class FoxAnimator : MonoBehaviour
             return;
 
         holdingClawPose = false;
-        artwork.transform.localPosition = restingPosition;
+        clawOffset = Vector3.zero;
+        artwork.transform.localPosition = baseLocalPosition + elevationOffset;
         artwork.transform.localScale = restingScale;
         animator.speed = restingAnimatorSpeed;
         activeState = 0;
@@ -110,6 +120,8 @@ public sealed class FoxAnimator : MonoBehaviour
         normalAnimatorSpeed = animator.speed;
         body = GetComponent<Rigidbody2D>();
         artwork = animator.GetComponent<SpriteRenderer>();
+        if (artwork != null)
+            baseLocalPosition = artwork.transform.localPosition;
     }
 
     private void OnEnable()
@@ -218,7 +230,6 @@ public sealed class FoxAnimator : MonoBehaviour
         Transform art = artwork.transform;
         if (!holdingClawPose)
         {
-            restingPosition = art.localPosition;
             restingScale = art.localScale;
             restingAnimatorSpeed = animator.speed;
             animator.speed = 0f;
@@ -236,7 +247,8 @@ public sealed class FoxAnimator : MonoBehaviour
             : Mathf.SmoothStep(.16f, .38f, release) * (1f - Mathf.SmoothStep(0f, 1f, recover));
         float squeeze = windingUp ? crouch : 0f;
         float stretch = windingUp ? 0f : (1f - recover) * Mathf.Lerp(.65f, 1f, release);
-        art.localPosition = restingPosition + (Vector3)attackDirection * forward;
+        clawOffset = (Vector3)attackDirection * forward;
+        art.localPosition = baseLocalPosition + clawOffset + elevationOffset;
         art.localScale = Vector3.Scale(restingScale, new Vector3(1f + .13f * squeeze, 1f - .23f * squeeze + .10f * stretch, 1f));
 
         bool striking = !windingUp && recover < .55f;

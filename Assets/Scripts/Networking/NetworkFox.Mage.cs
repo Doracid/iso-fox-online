@@ -235,7 +235,8 @@ public sealed partial class NetworkFox
         double now = Time.unscaledTimeAsDouble;
         bool workshopActive = workshopTransforming ||
             workshopEffectUntil.Value > 0d && NetworkManager.ServerTime.Time < workshopEffectUntil.Value;
-        if (FormsLocked || formSwitch != null || !(IsTransforming || workshopActive || now < workshopSparkUntil))
+        if (FormsLocked || formSwitch != null || !(IsTransforming || workshopActive || now < workshopSparkUntil
+            || IsInChallenge && challengeGenerating && !ChallengeArtPending))
         {
             transformationSparks?.Hide();
             return;
@@ -249,6 +250,6 @@ public sealed partial class NetworkFox
                 return;
             transformationSparks = new TransformationSparks(transform, view.transform);
         }
-        transformationSparks.Show(now);
+        transformationSparks.Show(now, IsInChallenge ? ChallengeElevation : 0f);
     }
 }

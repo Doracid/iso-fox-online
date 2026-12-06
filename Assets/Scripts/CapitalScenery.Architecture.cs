@@ -30,7 +30,8 @@ internal static partial class CapitalScenery
         Color stone = Color.Lerp(Walls[palette], Marble, Pattern(index + 49) * .22f);
         Color roof = Roofs[(palette + index / 3) % Roofs.Length];
         float roofLift = .81f + Pattern(index * 3) * .99f;
-        if (business == 0) GabledRoof(mesh, area, wall, roofLift, roof, stone);
+        int roofKind = (index + index / 7) % 8;
+        if (business == 0) ResidentialRoof(mesh, area, wall, ref roofLift, roof, stone, roofKind);
         else MarketRoof(mesh, area, wall, business, ref stone);
         // The cornice closes the wall; do not cap the body at the same height.
         Block(mesh, center, area.width, area.height, 0f, wall - .18f, stone);
@@ -52,22 +53,22 @@ internal static partial class CapitalScenery
             float sill = .83f + level * .98f;
             if (level > 0)
                 Block(mesh, center, area.width + .05f, area.height + .05f, sill - .31f, sill - .24f, Timber);
-            Window(mesh, new(center.x - area.width * .26f, front), .52f, sill, false);
-            Window(mesh, new(center.x + area.width * .26f, front), .52f, sill, false);
-            Window(mesh, new(left, center.y - area.height * .22f), .58f, sill, true);
+            Window(mesh, new(center.x - area.width * .26f, front), .52f, sill, false, breathing: business == 0);
+            Window(mesh, new(center.x + area.width * .26f, front), .52f, sill, false, breathing: business == 0);
+            Window(mesh, new(left, center.y - area.height * .22f), .58f, sill, true, breathing: business == 0);
             if (levels > 0 || index % 2 == 0)
-                Window(mesh, new(left, center.y + area.height * .22f), .47f, sill, true);
+                Window(mesh, new(left, center.y + area.height * .22f), .47f, sill, true, breathing: business == 0);
             if (streetFront.HasValue)
             {
-                Window(mesh, new(center.x - area.width * .23f, back), .51f, sill, false, opposite: true);
-                Window(mesh, new(center.x + area.width * .23f, back), .51f, sill, false, opposite: true);
-                Window(mesh, new(right, center.y - area.height * .21f), .55f, sill, true, opposite: true);
+                Window(mesh, new(center.x - area.width * .23f, back), .51f, sill, false, opposite: true, breathing: business == 0);
+                Window(mesh, new(center.x + area.width * .23f, back), .51f, sill, false, opposite: true, breathing: business == 0);
+                Window(mesh, new(right, center.y - area.height * .21f), .55f, sill, true, opposite: true, breathing: business == 0);
                 if (level > 0)
-                    Window(mesh, new(right, center.y + area.height * .21f), .47f, sill, true, opposite: true);
+                    Window(mesh, new(right, center.y + area.height * .21f), .47f, sill, true, opposite: true, breathing: business == 0);
             }
         }
 
-        if (business == 0 && index % 3 != 1)
+        if (business == 0 && roofKind < 4 && index % 3 != 1)
         {
             var chimney = new Vector2(center.x + area.width * .25f, center.y + area.height * .23f);
             Block(mesh, chimney, .43f, .43f, wall + .18f, wall + 1.83f, Basalt);
@@ -316,12 +317,13 @@ internal static partial class CapitalScenery
         }
     }
 
-    private static void Window(MapGeometry mesh, Vector2 p, float width, float baseHeight, bool west, bool opposite = false)
+    private static void Window(MapGeometry mesh, Vector2 p, float width, float baseHeight, bool west, bool opposite = false, bool breathing = false)
     {
         Vector2 normal = west ? Vector2.left : Vector2.down;
         if (opposite) normal = -normal;
         Vector2 axis = west ? Vector2.up : Vector2.right;
         Color pane = Color.Lerp(Amber, Marble, .19f);
+        if (breathing) pane.a = .5f;
         Face(p + normal * .016f, width + .15f, baseHeight - .11f, baseHeight + .73f, Timber);
         Face(p + normal * .036f, width, baseHeight, baseHeight + .59f, pane);
         Face(p + normal * .048f, .052f, baseHeight, baseHeight + .59f, Timber);
@@ -354,8 +356,11 @@ internal static partial class CapitalScenery
         {
             float a = (i + .5f) * Mathf.PI * 2f / sides, b = (i + 1.5f) * Mathf.PI * 2f / sides;
             float light = .82f + .19f * Mathf.Cos((a + b) * .5f + 2.34f);
+            Color face = tint * light;
+            // Alpha carries the breathing-light marker for the lantern glass.
+            face.a = tint.a;
             mesh.Quad(Polar(p, radius, a, bottom), Polar(p, radius, b, bottom),
-                Polar(p, topRadius, b, top), Polar(p, topRadius, a, top), tint * light);
+                Polar(p, topRadius, b, top), Polar(p, topRadius, a, top), face);
             if (topRadius > 0f)
                 mesh.Triangle(At(p, top), Polar(p, topRadius, a, top), Polar(p, topRadius, b, top), tint);
         }

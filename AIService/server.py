@@ -1,8 +1,10 @@
 """Local image-generation bridge for Iso Fox Online."""
 import base64
+import api_adapters
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import errno
+import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
@@ -16,18 +18,25 @@ import socket
 import threading
 from tempfile import TemporaryDirectory
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
-from uuid import uuid4
+import urllib.error as url_error
+import urllib.parse as url_parse
+import urllib.request as url_request
+from types import SimpleNamespace
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from PIL import Image
 from drawn_animation import ArtError
 import fox_sheet
 import chat_form
+import challenge_form
 import combat_form
 import combat_trace
+import gen_scheduler
+import gen_workers
+import gen_coordinator
 import libtv_drawing
+import raid_ai
+import td_card_form
 import workshop_form
 
 ROOT = Path(__file__).resolve().parent
@@ -66,17 +75,22 @@ IMAGE_MODELS = {
     ARK_FLASH_MODEL: {"label": "火山方舟 · Seedream 5.0 Flash（测试省费）", "min_references": 0, "max_references": 3, "supports_seed": False},
     ARK_PRO_MODEL: {"label": "火山方舟 · Seedream 5.0 Pro", "min_references": 0, "max_references": 3, "supports_seed": False},
 }
-GAME_MODELS = {**IMAGE_MODELS, libtv_drawing.MODEL_ID: libtv_drawing.OPTIONS}
+GAME_MODELS = {**IMAGE_MODELS, libtv_drawing.MODEL_ID: libtv_drawing.OPTIONS,
+               "custom": {"label": "自定义绘图模型", "min_references": 0, "max_references": 3}}
+ROLE_NAMES = ("drawing", "planner", "coordinator")
+KEY_ENV = {"api_key": "AI_PROVIDER_API_KEY", "openai_api_key": "FOX_OPENAI_API_KEY", "ark_api_key": "ARK_API_KEY",
+           **{role + "_api_key": role.upper() + "_API_KEY" for role in ROLE_NAMES}}
 LIBTV_DIRECTORY = Path(os.environ.get("SPRITE_LAB_HISTORY", ROOT / "lab_runs")) / ".libtv"
 MAX_IMAGE_BYTES = 24 * 1024 * 1024
 PIPELINE_VERSION = 25
 VISION_TIMEOUT = 120
 ANCHOR_TIMEOUT = 45
 VISION_ATTEMPTS = 3
-TRANSIENT_HTTP = (408, 429, 500, 502, 503, 504)
+TRANSIENT_HTTP = (408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524)
 JOBS = {}
 LOCK = threading.Lock()
-EXECUTOR = ThreadPoolExecutor(max_workers=1)
+TD_RECEIPT_LOCK = threading.Lock()
+MAX_QUEUED_JOBS = 32  # Running plus waiting, shared by all pipelines.
 
 class ServiceError(Exception):
     def __init__(self, message, *, retryable=False, diagnostics=None):
@@ -86,7 +100,7 @@ class ServiceError(Exception):
 
 
 def transport_failure(action, error):
-    reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    reason = error.reason if isinstance(error, url_error.URLError) else error
     if isinstance(reason, http.client.RemoteDisconnected):
         message = f"{action}时连接被对端关闭，未收到 HTTP 响应。"
     elif isinstance(reason, TimeoutError):
@@ -96,46 +110,162 @@ def transport_failure(action, error):
     else:
         message = f"{action}时连接失败。"
     return ServiceError(message, retryable=isinstance(reason, (
-        TimeoutError, ConnectionError, http.client.RemoteDisconnected, http.client.IncompleteRead)),
+        TimeoutError, ConnectionError, http.client.RemoteDisconnected, http.client.IncompleteRead))
+        or isinstance(reason, socket.gaierror) and reason.errno == socket.EAI_AGAIN,
         diagnostics={"exception": type(reason if isinstance(reason, Exception) else error).__name__})
 
 
 def clean_api_url(value):
-    # Accept an endpoint copied out of a curl line ending in a continuation marker.
-    return value.strip().rstrip("\\").rstrip().rstrip("/") if isinstance(value, str) else ""
+    return api_adapters.clean_url(value)
 
 
 def validated_api_url(value):
-    url = clean_api_url(value)
-    if url not in DRAWING_URLS:
-        raise ServiceError("请填写硅基流动的图像生成地址，例如 https://api.siliconflow.cn/v1/images/generations。")
-    return url
+    try:
+        return api_adapters.validate_endpoint_url(value, label="图像 API 地址")
+    except api_adapters.AdapterError as error:
+        raise ServiceError(str(error)) from error
 
 
 def stored_configuration():
     path = ROOT / "config.json"
-    return json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    data = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    return data if isinstance(data, dict) else {}
 
 
-def configuration():
-    data = stored_configuration()
-    url = clean_api_url(data.get("api_url", DEFAULT_URL))
+EXECUTOR = ThreadPoolExecutor(max_workers=gen_scheduler.normalize_concurrency(
+    stored_configuration().get("max_concurrent_jobs")))
+
+
+def configuration(data=None):
+    if data is None:
+        data = stored_configuration()
+    data = {key: value for key, value in data.items() if value is not None}
+    url = clean_api_url(data.get("api_url")) or DEFAULT_URL
     model = data.get("model", DEFAULT_MODEL)
     # Map earlier SiliconFlow presets to the image-conditioned model.
     if url in DRAWING_URLS and model in (
         "OpenMOSS-Team/MOSS-Image", "Qwen/Qwen-Image", "Qwen/Qwen-Image-Edit"
     ):
         model = DEFAULT_MODEL
-    return {
+    settings = {
         "api_url": url,
         "model": model,
-        "api_key": os.getenv("AI_PROVIDER_API_KEY", data.get("api_key", "")),
-        "openai_api_key": os.getenv("FOX_OPENAI_API_KEY") or data.get("openai_api_key", ""),
-        "ark_api_key": os.getenv("ARK_API_KEY") or data.get("ark_api_key", ""),
+        **{field: (os.getenv(env) or data.get(field, "")).strip() for field, env in KEY_ENV.items()},
+        **{role + "_api_url": data.get(role + "_api_url", "") for role in ROLE_NAMES},
+        **{role + "_protocol": data.get(role + "_protocol", "auto") for role in ROLE_NAMES},
+        "drawing_model": data.get("drawing_model", ""),
         "service_token": os.getenv("AI_SERVICE_TOKEN", data.get("service_token", "")),
         "image_result_path": data.get("image_result_path", ""),
-        "review_model": data.get("review_model", DEFAULT_REVIEW_MODEL),
+        "review_model": data.get("review_model", ""),
+        "max_concurrent_jobs": gen_scheduler.normalize_concurrency(data.get("max_concurrent_jobs")),
+        "td_fast_single_sheet": data.get("td_fast_single_sheet") is True,
+        "coordinator_model": data.get("coordinator_model", ""),
+        "fast_local_anchors": bool(data.get("fast_local_anchors", False)),
     }
+    settings["review_model"] = resolved_roles(settings)["planner"]["model"]
+    return settings
+
+
+def resolved_roles(settings):
+    return api_adapters.resolve_role_configs(settings, default_drawing_url=DEFAULT_URL, default_review_model=DEFAULT_REVIEW_MODEL,
+                                           ark_models=ARK_MODELS, ark_api=ARK_API, openai_model=OPENAI_MODEL,
+                                           openai_api=OPENAI_API, openai_vision_model=OPENAI_VISION_MODEL,
+                                           libtv_model=libtv_drawing.MODEL_ID)
+
+
+def model_options(settings):
+    roles = resolved_roles(settings)
+    return {**{name: role["model"] for name, role in roles.items()},
+            "configured": drawing_configured(settings) and bool(roles["planner"]["api_key"])}
+
+
+def _demo_settings(settings):
+    return {**settings, "model": ARK_MODEL, "drawing_protocol": "auto", "drawing_model": "", "drawing_api_url": ""}
+
+
+PUBLIC_CONFIG_FIELDS = ("model", "api_url", "drawing_model", "image_result_path", "review_model", "coordinator_model",
+                        "max_concurrent_jobs", "fast_local_anchors",
+                        *(role + suffix for role in ROLE_NAMES for suffix in ("_protocol", "_api_url")))
+
+
+def public_configuration(settings):
+    roles = resolved_roles(settings)
+    return {**{field: settings[field] for field in PUBLIC_CONFIG_FIELDS},
+            **{role + "_key_configured": bool(roles[role]["api_key"]) for role in ROLE_NAMES},
+            **{role + "_key_independent": bool(settings[role + "_api_key"]) for role in ROLE_NAMES},
+            **{role + "_key_readonly": bool(os.getenv(KEY_ENV[role + "_api_key"])) for role in ROLE_NAMES},
+            "openai_configured": bool(settings["openai_api_key"]), "ark_configured": bool(settings["ark_api_key"]),
+            "libtv_configured": libtv_drawing.configured(LIBTV_DIRECTORY), "models": list(GAME_MODELS),
+            "chat_protocols": api_adapters.CHAT_PROTOCOLS, "drawing_protocols": api_adapters.DRAWING_PROTOCOLS}
+
+
+def save_configuration(body):
+    changes = {}
+    for name in (*PUBLIC_CONFIG_FIELDS, *KEY_ENV):
+        if name not in body:
+            continue
+        value = body[name]
+        if name == "max_concurrent_jobs":
+            changes[name] = gen_scheduler.normalize_concurrency(value)
+            continue
+        if name == "fast_local_anchors":
+            if type(value) is not bool:
+                raise ServiceError("极速本地释放点开关需要布尔值。")
+            changes[name] = value
+            continue
+        if not isinstance(value, str):
+            raise ServiceError("配置字段需要填写文本。")
+        value = value.strip()
+        if name in KEY_ENV and (not value or os.getenv(KEY_ENV[name])):
+            continue
+        if name.endswith("_protocol"):
+            value = value or "auto"
+            protocols = api_adapters.DRAWING_PROTOCOLS if name == "drawing_protocol" else api_adapters.CHAT_PROTOCOLS
+            if value not in protocols:
+                raise ServiceError("请选择受支持的 API 协议。")
+        if name.endswith("_url") and value:
+            try:
+                value = api_adapters.validate_endpoint_url(value)
+            except api_adapters.AdapterError as error:
+                raise ServiceError(str(error)) from error
+        changes[name] = value
+
+    for role in ROLE_NAMES:
+        key = role + "_api_key"
+        clear = body.get("clear_" + key, False)
+        if type(clear) is not bool:
+            raise ServiceError("清除独立 Key 开关需要布尔值。")
+        if clear:
+            if os.getenv(KEY_ENV[key]):
+                raise ServiceError("请先移除环境变量中的独立 Key。")
+            if changes.get(key):
+                raise ServiceError("请在填写新 Key 和清除独立 Key 中选择一项。")
+            changes[key] = ""
+
+    with LOCK:
+        stored = stored_configuration()
+        current = configuration(stored)
+        updated = configuration({**stored, **changes})
+        if updated["model"] not in GAME_MODELS:
+            raise ServiceError("请选择受支持的绘图模型。")
+        if updated["model"] == "custom" and not updated["drawing_model"]:
+            raise ServiceError("请填写自定义绘图模型名。")
+        if (current["api_key"] and api_adapters.url_origin(current["api_url"]) != api_adapters.url_origin(updated["api_url"])
+                and "api_key" not in changes):
+            raise ServiceError("切换原有 API 平台时，请填写该平台的 API Key。")
+        previous_roles, next_roles = resolved_roles(current), resolved_roles(updated)
+        for role, label in (("drawing", "绘图"), ("planner", "设计"), ("coordinator", "协调")):
+            key = role + "_api_key"
+            if current[key] and key not in changes and (
+                    api_adapters.url_origin(previous_roles[role]["api_url"]) != api_adapters.url_origin(next_roles[role]["api_url"])):
+                if os.getenv(KEY_ENV[key]):
+                    raise ServiceError(f"{label}模型将切换到其他源，请先移除环境变量中的独立 Key。")
+                raise ServiceError(f"{label}模型将切换到其他源，请填写新平台的 Key 或勾选清除独立 Key。")
+        temporary = ROOT / "config.tmp"
+        temporary.write_text(json.dumps({**stored, **changes}, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(ROOT / "config.json")
+        restart = updated["max_concurrent_jobs"] != current["max_concurrent_jobs"]
+    return {"status": "saved", "restart_required": restart}
 
 
 def read_limited(response, maximum):
@@ -176,31 +306,90 @@ def image_value(response, result_path=""):
     raise ServiceError("API 已返回，但没有识别到图片。请在 config.json 设置 image_result_path。")
 
 
-class SafeImageRedirect(urllib.request.HTTPRedirectHandler):
+class SafeImageRedirect(url_request.HTTPRedirectHandler):
+    def __init__(self, allowed_local_hosts=()):
+        self.allowed_local_hosts = allowed_local_hosts
+
     def redirect_request(self, request, fp, code, msg, headers, newurl):
-        validate_image_url(newurl)
+        validate_image_url(newurl, allowed_local_hosts=self.allowed_local_hosts)
         return super().redirect_request(request, fp, code, msg, headers, newurl)
 
 
-def validate_image_url(url):
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
-        raise ServiceError("图片下载地址需要使用 HTTPS。")
-    host = parsed.hostname.lower()
-    if host == "localhost" or host.endswith(".local"):
-        raise ServiceError("图片地址无效。")
+def validate_image_url(url, *, allowed_local_hosts=()):
     try:
-        if not ipaddress.ip_address(host).is_global:
-            raise ServiceError("图片地址无效。")
-    except ValueError:
-        pass
+        return api_adapters.validate_download_url(url, allowed_local_hosts=allowed_local_hosts)
+    except api_adapters.AdapterError as error:
+        raise ServiceError(str(error)) from error
 
 
-def fetch_image(value):
-    if value.startswith("https://"):
-        validate_image_url(value)
-        opener = urllib.request.build_opener(SafeImageRedirect())
-        with opener.open(value, timeout=90) as response:
+class _ImageHTTPSHandler(url_request.HTTPSHandler):
+    """Connect to the checked IP while TLS still authenticates the original hostname."""
+    def __init__(self, allowed_local_hosts):
+        super().__init__()
+        self.allowed_local_hosts = {h.lower() for h in allowed_local_hosts if h}
+
+    def https_open(self, request):
+        if (api_adapters.url_origin(request.full_url) in self.allowed_local_hosts or
+                api_adapters.url_hostname(request.full_url) in self.allowed_local_hosts):
+            return super().https_open(request)
+
+        def connect_public(address, timeout, source_address):
+            host_is_literal = api_adapters.is_ip_literal(address[0])
+            addresses = socket.getaddrinfo(*address, type=socket.SOCK_STREAM)
+            if not addresses or any(
+                not (api_adapters.is_public_ip(entry[4][0])
+                     or (not host_is_literal and api_adapters.is_tun_fake_ip(entry[4][0])))
+                for entry in addresses
+            ):
+                raise ServiceError("图片下载地址必须解析到公网。",
+                                   diagnostics={"resolved": [entry[4][0] for entry in addresses[:4]]})
+            last_error = None
+            for entry in addresses:
+                ip, port = entry[4][:2]
+                try:
+                    return socket.create_connection((ip, port), timeout, source_address)
+                except OSError as error:
+                    last_error = error
+            raise last_error
+
+        def connection(host, **kwargs):
+            conn = http.client.HTTPSConnection(host, **kwargs)
+            conn._create_connection = connect_public
+            return conn
+
+        return self.do_open(connection, request, context=self._context)
+
+
+def _image_url(value):
+    return value[:8].lower().startswith(("https://", "http://"))
+
+
+HTTP_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+
+def _uses_https_proxy(url):
+    host = api_adapters.url_hostname(url)
+    if not host or url_request.proxy_bypass(host):
+        return False
+    proxies = url_request.getproxies()
+    return bool(proxies.get("https") or proxies.get("all"))
+
+
+def fetch_image(value, *, allowed_local_hosts=()):
+    if _image_url(value):
+        validate_image_url(value, allowed_local_hosts=allowed_local_hosts)
+        normalized_allowed = {h.lower() for h in allowed_local_hosts if h}
+        is_allowed_local = (
+            api_adapters.url_origin(value) in normalized_allowed
+            or api_adapters.url_hostname(value) in normalized_allowed
+        )
+        if not is_allowed_local and value[:8].lower().startswith("https://") and _uses_https_proxy(value):
+            opener = url_request.build_opener(SafeImageRedirect(allowed_local_hosts))
+        else:
+            opener = url_request.build_opener(url_request.ProxyHandler({}), SafeImageRedirect(allowed_local_hosts),
+                                              _ImageHTTPSHandler(allowed_local_hosts))
+        req = url_request.Request(value, headers={"User-Agent": HTTP_USER_AGENT})
+        with opener.open(req, timeout=90) as response:
             return read_limited(response, MAX_IMAGE_BYTES)
     if value.startswith("data:"):
         value = value.split(",", 1)[-1]
@@ -315,35 +504,38 @@ def provider_http_message(error, api_key, diagnostics=None):
 
 
 def drawing_key(settings):
-    field = "ark_api_key" if settings["model"] in ARK_MODELS else "openai_api_key" if settings["model"] == OPENAI_MODEL else "api_key"
-    return settings.get(field, "")
+    return resolved_roles(settings)["drawing"]["api_key"]
 
 
 def drawing_configured(settings):
-    if settings["model"] == libtv_drawing.MODEL_ID:
+    drawing = resolved_roles(settings)["drawing"]
+    if drawing["protocol"] == "libtv":
         return libtv_drawing.configured(LIBTV_DIRECTORY)
-    return bool(drawing_key(settings))
+    return bool(drawing["api_key"] and drawing["model"])
 
 
 def drawing_endpoint(settings, *, has_references=True):
-    if settings["model"] not in IMAGE_MODELS:
+    if settings["model"] not in GAME_MODELS:
         raise ServiceError("请选择受支持的绘图模型。")
-    if settings["model"] in ARK_MODELS:
-        if not drawing_key(settings):
-            raise ServiceError("请在本机生成服务页面保存火山方舟 API Key。")
-        return ARK_API
-    if settings["model"] == OPENAI_MODEL:
-        if not drawing_key(settings):
-            raise ServiceError("请在本机服务设置填写 OpenAI API Key。")
-        return OPENAI_API + ("/images/edits" if has_references else "/images/generations")
-    if not drawing_key(settings):
-        raise ServiceError("请先在本机生成服务页面保存硅基流动 API Key。")
-    return validated_api_url(settings["api_url"])
+    drawing = resolved_roles(settings)["drawing"]
+    if not drawing["model"]:
+        raise ServiceError("请填写自定义绘图模型名。")
+    if not drawing["api_key"]:
+        raise ServiceError("请先在本机生成服务设置中填写绘图 API Key。")
+    return api_adapters.resolve_drawing_url(validated_api_url(drawing["api_url"]), drawing["protocol"],
+                                            drawing["model"], has_references=has_references)
 
 
-def drawing_payload(model, prompt, references=()):
+def drawing_payload(model, prompt, references=(), *, protocol=None, api_url=None):
     payload = {"model": model, "prompt": prompt}
-    if model in ARK_MODELS:
+    if protocol is None:
+        if model in ARK_MODELS:
+            protocol = "ark"
+        elif model in (DEFAULT_MODEL, KOLORS_MODEL):
+            protocol = "siliconflow"
+        else:
+            protocol = "openai"
+    if protocol == "ark":
         white_background = model in (ARK_FLASH_MODEL, ARK_PRO_MODEL)
         payload.update(size="1536x1280", background="opaque" if white_background else "transparent", output_format="png",
                        response_format="url", watermark=False)
@@ -358,12 +550,14 @@ def drawing_payload(model, prompt, references=()):
         if references:
             payload["image"] = references[0] if len(references) == 1 else list(references)
         return payload
-    if model == OPENAI_MODEL:
-        payload.update(size=OPENAI_IMAGE_SIZE, background="transparent", output_format="png", quality="high")
+    if protocol != "siliconflow":
+        official_openai = api_adapters.url_hostname(api_url) == "api.openai.com" if api_url else model == OPENAI_MODEL
+        if protocol == "openai" and official_openai:
+            payload.update(size=OPENAI_IMAGE_SIZE, background="transparent", output_format="png", quality="high")
         if references:
             payload["images"] = [{"image_url": reference} for reference in references]
         return payload
-    size = IMAGE_MODELS[model].get("image_size")
+    size = IMAGE_MODELS.get(model, {}).get("image_size")
     if size:
         payload["image_size"] = size
     for index, reference in enumerate(references, 1):
@@ -371,66 +565,146 @@ def drawing_payload(model, prompt, references=()):
     return payload
 
 
+def _retry_wait(delay, cancel_event):
+    if cancel_event is None:
+        time.sleep(delay)
+    elif cancel_event.wait(delay):
+        raise gen_scheduler.JobCancelledError("生成任务已取消。")
+
+
 def ask_vision_model(settings, messages, trace, label, reference=None, *,
-                     reference_label="发给视觉模型的参考图", progress=None):
-    if settings["model"] == OPENAI_MODEL:
-        url = OPENAI_API + "/chat/completions"
-        payload = {"model": OPENAI_VISION_MODEL, "max_completion_tokens": 2700,
-                   "response_format": {"type": "json_object"}, "messages": messages}
-    else:
-        endpoint = urllib.parse.urlparse(settings["api_url"])
-        url = urllib.parse.urlunsplit(("https", endpoint.netloc, "/v1/chat/completions", "", ""))
-        payload = {"model": settings.get("review_model", DEFAULT_REVIEW_MODEL),
-                   "temperature": 0, "max_tokens": 2700, "messages": messages}
-        if payload["model"] in (DEFAULT_REVIEW_MODEL, "Pro/moonshotai/Kimi-K2.6"):
-            payload.update(enable_thinking=False, response_format={"type": "json_object"})
+                     reference_label="发给视觉模型的参考图", progress=None, worker=None,
+                     max_tokens=None, model_override=None, cancel_event=None):
+    override = model_override.strip() if isinstance(model_override, str) else ""
+    tokens = max_tokens if type(max_tokens) is int and max_tokens > 0 else 2700
+    role = resolved_roles(settings)["coordinator" if worker == "coordinator" else "planner"]
+    model = override or role["model"]
+    try:
+        base_url = api_adapters.validate_endpoint_url(role["api_url"], label="模型 API 地址")
+        url, headers, payload = api_adapters.build_chat_request(
+            protocol=role["protocol"], base_url=base_url, api_key=role["api_key"], model=model,
+            messages=messages, max_tokens=tokens)
+    except api_adapters.AdapterError as error:
+        raise ServiceError(str(error)) from error
     prompts = [{"role": item["role"], "text": item["content"] if isinstance(item["content"], str)
                 else "\n".join(part["text"] for part in item["content"] if part["type"] == "text")}
                for item in messages]
-    options = {key: value for key, value in payload.items() if key not in ("messages", "model")}
+    options = {key: value for key, value in payload.items()
+               if key not in ("messages", "model", "contents", "system", "systemInstruction")}
     is_anchor = label.endswith("释放点")
     timeout = ANCHOR_TIMEOUT if is_anchor else VISION_TIMEOUT
     max_attempts = 2 if is_anchor else VISION_ATTEMPTS
     for attempt in range(1, max_attempts + 1):
+        gen_workers.check_cancelled(cancel_event)
         title = label if attempt == 1 else f"{label} · 接口重试"
         request_options = {**options, "timeout_seconds": timeout, "attempt": attempt}
         try:
-            with trace.step(title, model=payload["model"], messages=prompts, options=request_options) as stage:
+            with trace.step(title, model=model, messages=prompts, options=request_options, worker=worker) as stage:
                 if reference is not None:
                     trace.image(stage, reference_label, reference)
-                content = (combat_trace.demo_answer(label) if trace.record["mode"] == "demo"
-                           else request_vision(url, payload, settings, label, timeout=timeout))
+                if trace.record["mode"] == "demo":
+                    content = combat_trace.demo_answer(label)
+                else:
+                    with gen_scheduler.GOVERNOR.acquire("llm", cancel_event=cancel_event):
+                        transport = {} if role["protocol"] == "openai" else {"headers": headers, "protocol": role["protocol"]}
+                        content = request_vision(url, payload, role, label, timeout=timeout, **transport)
+                gen_workers.check_cancelled(cancel_event)
                 stage["response"] = content
                 return content
         except ServiceError as error:
             if not error.retryable or attempt == max_attempts:
                 raise
             if progress is not None:
-                progress(f"{label}暂时没有响应，正在自动重试…")
-            time.sleep(1.5 * attempt)
+                progress(f"{label}暂时没有响应，自动重试 {attempt}/{max_attempts - 1}…")
+            _retry_wait(1.5 * attempt, cancel_event)
 
 
-def request_vision(url, payload, settings, label, timeout=VISION_TIMEOUT):
-    request = urllib.request.Request(url, json.dumps(payload).encode(), {
-        "Authorization": "Bearer " + drawing_key(settings), "Content-Type": "application/json"
-    }, method="POST")
+class _NoProviderRedirect(url_request.HTTPRedirectHandler):
+    def http_error_302(self, req, fp, code, msg, headers):
+        fp.close()
+        raise ServiceError("上游 API 返回了不受支持的重定向。")
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+# Keep the existing server.urllib.request.urlopen transport hook local to this
+# service. Installing an opener globally would change unrelated clients.
+urllib = SimpleNamespace(request=SimpleNamespace(urlopen=url_request.build_opener(_NoProviderRedirect()).open))
+
+
+def _vision_http_detail(error, api_key, diagnostics):
+    try:
+        raw = error.read(16384).decode("utf-8", "replace")
+    except (OSError, http.client.HTTPException, AttributeError):
+        return ""
+    if not raw or not raw.strip():
+        return ""
+    try:
+        body = json.loads(raw)
+        detail = body.get("error", body) if isinstance(body, dict) else (
+            body[0].get("error", body[0]) if isinstance(body, list) and body and isinstance(body[0], dict) else None
+        )
+        code = detail.get("code", "") if isinstance(detail, dict) else ""
+        if isinstance(code, str) and code and len(code) <= 120:
+            diagnostics["provider_code"] = code.replace(api_key, "[已隐藏]") if api_key else code
+        msg = detail.get("message", detail.get("msg")) if isinstance(detail, dict) else (detail if isinstance(detail, str) else "")
+        if isinstance(msg, str) and msg.strip():
+            text = msg.replace(api_key, "[已隐藏]") if api_key else msg
+            return " ".join(text.split())[:220]
+    except ValueError:
+        snippet = raw.replace(api_key, "[已隐藏]") if api_key else raw
+        snippet = " ".join(snippet.split())[:160]
+        if "1010" in snippet or "cloudflare" in snippet.lower():
+            return "上游网关拦截了请求（Cloudflare/WAF 403）。"
+        if snippet and not snippet.lstrip().startswith("<"):
+            return snippet
+    return ""
+
+
+def request_vision(url, payload, settings, label, timeout=VISION_TIMEOUT, *, headers=None, protocol="openai"):
+    if headers is None:
+        headers = {"Authorization": "Bearer " + settings.get("api_key", ""), "Content-Type": "application/json"}
+    api_key = settings.get("api_key", "")
+    request = _provider_request(url, payload, headers, configured_url=settings.get("api_url"))
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             reply = json.loads(read_limited(response, 256 * 1024))
-        content = reply["choices"][0]["message"]["content"]
-        if not isinstance(content, str):
-            raise TypeError("expected model text")
-        return content
-    except urllib.error.HTTPError as error:
+        if isinstance(reply, dict) and reply.get("error"):
+            raise provider_envelope_error(reply["error"], api_key)
+        return api_adapters.parse_chat_response(protocol, reply)
+    except url_error.HTTPError as error:
         phase = "视觉检查" if label == "AI 检查角色图集" else "战斗设计或释放点定位"
-        retryable = error.code in TRANSIENT_HTTP
-        hint = "模型服务暂时无法响应。" if retryable else "请检查模型权限和额度。"
+        diagnostics = {"http_status": error.code}
+        detail = _vision_http_detail(error, api_key, diagnostics)
+        retryable = transient_provider_error(error.code, diagnostics, detail)
+        hint = detail or ("模型服务暂时无法响应。" if retryable else "请检查模型权限和额度。")
         raise ServiceError(f"{phase}请求失败（HTTP {error.code}），{hint}",
-                           retryable=retryable, diagnostics={"http_status": error.code}) from error
+                           retryable=retryable, diagnostics=diagnostics) from error
     except (OSError, http.client.HTTPException) as error:
         raise transport_failure("调用文字或视觉模型", error) from error
-    except (ValueError, TypeError, KeyError, IndexError) as error:
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError) as error:
         raise ServiceError("文字或视觉模型的回复无法读取。") from error
+
+
+def _provider_request(url, payload, headers, *, configured_url):
+    try:
+        url = api_adapters.validate_endpoint_url(url)
+    except api_adapters.AdapterError as error:
+        raise ServiceError(str(error)) from error
+    if configured_url and api_adapters.url_origin(url) != api_adapters.url_origin(configured_url):
+        raise ServiceError("上游请求与配置的 API 地址不同源。")
+    request = url_request.Request(url, json.dumps(payload).encode(), method="POST")
+    request.add_header("User-Agent", HTTP_USER_AGENT)
+    request.add_header("Accept", "application/json")
+    for name, value in headers.items():
+        if name.lower() in ("authorization", "x-api-key", "x-goog-api-key"):
+            # urllib must never copy provider credentials onto a redirected request.
+            if any(ord(c) < 32 or ord(c) >= 127 for c in value):
+                raise ServiceError("API Key 格式无效，请检查后重新填写。")
+            request.add_unredirected_header(name, value)
+        else:
+            request.add_header(name, value)
+    return request
 
 
 def verify_drawing(raw, diagnostics):
@@ -445,11 +719,57 @@ def verify_drawing(raw, diagnostics):
     return raw
 
 
-def request_drawing(settings, url, payload):
-    key = drawing_key(settings)
-    request = urllib.request.Request(url, json.dumps(payload).encode(), {
-        "Authorization": "Bearer " + key, "Content-Type": "application/json"
-    }, method="POST")
+class _RetryImageDownload(Exception):
+    """Continue a generated image's download without submitting another drawing."""
+    def __init__(self, value, diagnostics, allowed_local_hosts=()):
+        self.value = value
+        self.diagnostics = diagnostics
+        self.allowed_local_hosts = allowed_local_hosts
+
+
+def transient_provider_error(status, diagnostics, message):
+    detail = (str(diagnostics.get("provider_code", "")) + " " + message).lower().replace("_", " ")
+    return status in TRANSIENT_HTTP and not any(term in detail for term in
+        ("insufficient quota", "insufficient balance", "insufficient funds", "insufficient credit",
+         "billing hard limit", "unauthorized", "permission denied", "invalid api key", "余额不足", "欠费"))
+
+
+def provider_envelope_error(detail, api_key):
+    """Some gateways return provider errors inside a successful HTTP response."""
+    info = detail if isinstance(detail, dict) else {}
+    code = str(info.get("code", info.get("type", "")))
+    message = str(info.get("message") or code or (detail if isinstance(detail, str) else "请检查上游服务配置。"))
+    if api_key:
+        message = message.replace(api_key, "[已隐藏]")
+    status = str(info.get("status", code))
+    temporary = status.isascii() and status.isdigit() and len(status) == 3 and int(status) in TRANSIENT_HTTP
+    if code.lower() in ("rate_limit_exceeded", "server_error", "service_unavailable", "overloaded_error"):
+        temporary = True
+    return ServiceError("上游服务返回错误：" + " ".join(message.split())[:220],
+                        retryable=temporary and transient_provider_error(503, {"provider_code": code}, message))
+
+
+def request_drawing(settings, url, payload, *, defer_download_retry=False):
+    url = validated_api_url(url)
+    routing = settings
+    if not any(settings.get(name) for name in ("api_url", "drawing_api_url", "model", "drawing_protocol")):
+        # Compact direct callers supply their only endpoint as an argument.
+        routing = {**settings, "drawing_api_url": url}
+    drawing = resolved_roles(routing)["drawing"]
+    key = drawing["api_key"]
+    if drawing["protocol"] == "gemini":
+        references = [item["image_url"] for item in payload.get("images", [])]
+        for name in ("image", "image2", "image3"):
+            if name in payload:
+                ref = payload[name]
+                references.extend(ref if isinstance(ref, list) else [ref])
+        url, headers, payload = api_adapters.build_gemini_drawing_request(
+            base_url=url, api_key=key, model=drawing["model"] or payload.get("model", ""), prompt=payload["prompt"], references=references)
+    else:
+        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        if drawing["model"]:
+            payload = {**payload, "model": drawing["model"]}
+    request = _provider_request(url, payload, headers, configured_url=drawing["api_url"])
     diagnostics = {"phase": "generation"}
     try:
         with urllib.request.urlopen(request, timeout=240) as response:
@@ -458,9 +778,10 @@ def request_drawing(settings, url, payload):
             if request_id and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", request_id) and key not in request_id:
                 diagnostics["request_id"] = request_id
             raw = read_limited(response, MAX_IMAGE_BYTES * 2)
-    except urllib.error.HTTPError as error:
-        raise ServiceError(provider_http_message(error, key, diagnostics), diagnostics=diagnostics,
-                           retryable=error.code in (408, 502, 503, 504)) from error
+    except url_error.HTTPError as error:
+        detail = provider_http_message(error, key, diagnostics)
+        raise ServiceError(detail, diagnostics=diagnostics,
+                           retryable=transient_provider_error(error.code, diagnostics, detail)) from error
     except (OSError, http.client.HTTPException) as error:
         failure = transport_failure("调用绘图模型", error)
         failure.diagnostics.update(diagnostics)
@@ -485,8 +806,10 @@ def request_drawing(settings, url, payload):
             diagnostics["json_offset"] = error.pos
         raise ServiceError(message, retryable=True, diagnostics=diagnostics) from error
     try:
-        result_path = "" if settings["model"] in (OPENAI_MODEL, *ARK_MODELS) else settings["image_result_path"]
-        value = image_value(result, result_path)
+        legacy_path = settings.get("model") in (OPENAI_MODEL, *ARK_MODELS) and not settings.get("drawing_api_url")
+        result_path = "" if legacy_path else drawing["image_result_path"]
+        value = api_adapters.extract_gemini_image(result) if drawing["protocol"] == "gemini" else None
+        value = value or image_value(result, result_path)
     except ServiceError as error:
         diagnostics["reply_kind"] = "no_image"
         # Some APIs return an explicit provider error in an HTTP 200 envelope.
@@ -494,35 +817,52 @@ def request_drawing(settings, url, payload):
         if not detail and isinstance(result, dict) and isinstance(result.get("data"), list):
             detail = next((item["error"] for item in result["data"]
                            if isinstance(item, dict) and item.get("error")), None)
-        code = detail.get("code") if isinstance(detail, dict) else None
-        if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,120}", code) and key not in code:
-            diagnostics["provider_code"] = code
-        message = (str(error) if result_path else
-                   "绘图接口拒绝了请求，详情见测试台。" if detail else "绘图接口返回了数据，但里面没有图片。")
-        raise ServiceError(message, retryable=not detail and not result_path, diagnostics=diagnostics) from error
-    for attempt in range(2):
-        try:
-            raw = fetch_image(value)
-            if value.startswith("https://"):
-                return verify_drawing(raw, {**diagnostics, "phase": "download", "response_bytes": len(raw)})
-            return verify_drawing(raw, diagnostics)
-        except urllib.error.HTTPError as error:
-            failure = ServiceError(f"下载绘图结果失败（HTTP {error.code}）。",
-                                   retryable=error.code in (408, 429, 502, 503, 504),
-                                   diagnostics={"phase": "download", "http_status": error.code})
-        except (OSError, http.client.HTTPException) as error:
-            failure = transport_failure("下载模型图片", error)
-            failure.diagnostics["phase"] = "download"
-        except ServiceError as error:
-            failure = error
-            if not value.startswith("https://"):
-                failure.diagnostics = {**diagnostics, **error.diagnostics}
-                raise
-        if attempt or not failure.retryable:
-            # The provider already created the image. Reuse its URL when retrying a download.
-            failure.retryable = False
-            raise failure
-        time.sleep(.7)
+        if detail:
+            failure = provider_envelope_error(detail, key)
+            failure.diagnostics.update(diagnostics)
+            code = detail.get("code") if isinstance(detail, dict) else None
+            if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,120}", code) and key not in code:
+                failure.diagnostics["provider_code"] = code
+            raise failure from error
+        message = str(error) if result_path else "绘图接口返回了数据，但里面没有图片。"
+        raise ServiceError(message, retryable=not result_path, diagnostics=diagnostics) from error
+    # Only the exact configured origin may return an otherwise restricted image URL.
+    configured_origin = api_adapters.url_origin(drawing["api_url"])
+    custom_gateway = settings.get("drawing_api_url") or (settings.get("api_url") not in (None, "", *DRAWING_URLS))
+    allowed = (configured_origin,) if custom_gateway and api_adapters.url_origin(url) == configured_origin else ()
+    try:
+        return download_drawing(value, diagnostics, retry=False, allowed_local_hosts=allowed)
+    except _RetryImageDownload:
+        if defer_download_retry:
+            raise
+    time.sleep(.7)
+    return download_drawing(value, diagnostics, retry=True, allowed_local_hosts=allowed)
+
+
+def download_drawing(value, diagnostics, *, retry, allowed_local_hosts=()):
+    try:
+        is_url = _image_url(value)
+        if is_url:
+            raw = fetch_image(value, allowed_local_hosts=allowed_local_hosts) if allowed_local_hosts else fetch_image(value)
+            return verify_drawing(raw, {**diagnostics, "phase": "download", "response_bytes": len(raw)})
+        raw = fetch_image(value)
+        return verify_drawing(raw, diagnostics)
+    except url_error.HTTPError as error:
+        failure = ServiceError(f"下载绘图结果失败（HTTP {error.code}）。",
+                               retryable=error.code in TRANSIENT_HTTP,
+                               diagnostics={"phase": "download", "http_status": error.code})
+    except (OSError, http.client.HTTPException) as error:
+        failure = transport_failure("下载模型图片", error)
+        failure.diagnostics["phase"] = "download"
+    except ServiceError as error:
+        failure = error
+        if not _image_url(value):
+            failure.diagnostics = {**diagnostics, **error.diagnostics}
+            raise
+    if retry or not failure.retryable:
+        failure.retryable = False
+        raise failure
+    raise _RetryImageDownload(value, diagnostics, allowed_local_hosts) from failure
 
 
 def image_reference(data):
@@ -545,7 +885,12 @@ def neutral_sheet_reference():
         raise ServiceError("找不到生图使用的 30 格参考图。") from error
 
 
-def draw_libtv(prompt, reference):
+def draw_libtv(prompt, reference, *, cancel_event=None, progress=None):
+    def retry_wait(step):
+        if progress:
+            progress(f"LibTV {step}，重试 1/1…")
+        _retry_wait(.7, cancel_event)
+
     with TemporaryDirectory() as temporary:
         folder = Path(temporary)
         filename = "reference-1.png"
@@ -553,46 +898,70 @@ def draw_libtv(prompt, reference):
         record = {"id": uuid4().hex, "prompt": prompt,
                   "references": [{"file": filename}]}
         try:
-            return libtv_drawing.draw(LIBTV_DIRECTORY, folder, record, maximum_bytes=MAX_IMAGE_BYTES)
+            return libtv_drawing.draw(LIBTV_DIRECTORY, folder, record, maximum_bytes=MAX_IMAGE_BYTES,
+                                      retry_wait=retry_wait)
         except libtv_drawing.LibTVError as error:
-            raise ServiceError(str(error)) from error
+            raise ServiceError(str(error), retryable=isinstance(error, libtv_drawing.LibTVPreparationError)) from error
 
 
-def draw_game_sheet(settings, prompt, reference, trace, label, attack=None, *, reference_label=None):
-    model = settings["model"]
-    libtv = model == libtv_drawing.MODEL_ID
-    payload = None if libtv else drawing_payload(model, prompt, [image_reference(reference)])
+def draw_game_sheet(settings, prompt, reference, trace, label, attack=None, *, reference_label=None,
+                    worker=None, cancel_event=None, progress=None):
+    drawing = resolved_roles(settings)["drawing"]
+    model = drawing["model"]
+    libtv = drawing["protocol"] == "libtv"
+    payload = None if libtv else drawing_payload(model, prompt, [image_reference(reference)],
+                                                 protocol=drawing["protocol"], api_url=drawing["api_url"])
     options = {} if libtv else {key: value for key, value in payload.items()
                                  if key == "image_size" or (key not in ("model", "prompt") and not key.startswith("image"))}
     if reference_label is None:
         reference_label = "五向角色定稿与特效列参考" if attack else "发送给绘图模型的排版参考图"
     for attempt in range(2):
+        gen_workers.check_cancelled(cancel_event)
         step_title = label if not attempt else label + " · 接口重试"
         try:
-            with trace.step(step_title, model=model, messages=[{"role": "user", "text": prompt}], options=options) as stage:
+            with trace.step(step_title, model=model, messages=[{"role": "user", "text": prompt}],
+                            options=options, worker=worker) as stage:
                 trace.image(stage, reference_label, reference)
                 if trace.record["mode"] == "demo":
                     raw = combat_trace.demo_sheet(attack)
-                elif libtv:
-                    raw = draw_libtv(prompt, reference)
                 else:
-                    raw = request_drawing(settings, drawing_endpoint(settings), payload)
+                    provider = "libtv" if libtv else "drawing"
+                    try:
+                        with gen_scheduler.GOVERNOR.acquire(provider, cancel_event=cancel_event):
+                            if libtv:
+                                raw = draw_libtv(prompt, reference, cancel_event=cancel_event, progress=progress)
+                            else:
+                                raw = request_drawing(settings, drawing_endpoint(settings), payload,
+                                                      defer_download_retry=True)
+                    except _RetryImageDownload as retry:
+                        if progress:
+                            progress(f"{label}下载中断，重试原图地址 1/1…")
+                        _retry_wait(.7, cancel_event)
+                        with gen_scheduler.GOVERNOR.acquire(provider, cancel_event=cancel_event):
+                            raw = download_drawing(retry.value, retry.diagnostics, retry=True,
+                                                   allowed_local_hosts=retry.allowed_local_hosts)
+                gen_workers.check_cancelled(cancel_event)
                 trace.image(stage, "绘图返回的原图", raw)
                 return raw
         except ServiceError as error:
             if attempt or not error.retryable:
                 raise
-            time.sleep(.7)
+            if progress:
+                progress(f"{label}暂时失败，自动重试 1/1…")
+            _retry_wait(.7, cancel_event)
 
 
-def generate_atlas(description, settings, progress, cache_folder, trace, correction="", *, subject=None, reviewer=None):
-    libtv = settings["model"] == libtv_drawing.MODEL_ID
-    ark = settings["model"] in ARK_MODELS
+def generate_atlas(description, settings, progress, cache_folder, trace, correction="", *, subject=None, reviewer=None,
+                   worker=None, cancel_event=None, local_review=False, review_subject=True, max_tokens=None, model_override=None):
+    gen_workers.check_cancelled(cancel_event)
+    drawing = resolved_roles(settings)["drawing"]
+    fit_canvas = (drawing["protocol"] in ("libtv", "ark", "gemini") or settings["model"] == "custom"
+                  or drawing["model"] not in (DEFAULT_MODEL, KOLORS_MODEL))
     appearance = fox_sheet.appearance_description(description)
-    if libtv or ark:
+    if fit_canvas:
         prompt = fox_sheet.GENERIC_PROMPT.replace(fox_sheet.ROLE_MARKER, appearance)
         reference = neutral_sheet_reference()
-        progress(f"{GAME_MODELS[settings['model']]['label']} 正在绘制 30 帧…")
+        progress(f"{drawing['model']} 正在绘制 30 帧…")
     else:
         try:
             reference = (ROOT / "reference/fox-sprite-sheet.png").read_bytes()
@@ -604,11 +973,12 @@ def generate_atlas(description, settings, progress, cache_folder, trace, correct
     prompt += "\n" + combat_form.combat_design.subject_contract(subject)
     if correction:
         prompt += f"\n修正上一张图的问题（{correction}）。角色完整居中，各格之间留明显透明间隔。"
-    raw = draw_game_sheet(settings, prompt, reference, trace, "绘制角色待机与移动")
+    raw = draw_game_sheet(settings, prompt, reference, trace, "绘制角色待机与移动", worker=worker,
+                          cancel_event=cancel_event, progress=progress)
     (cache_folder / "source.image").write_bytes(raw)
     try:
-        with trace.step("切图并检查角色图集") as stage:
-            png = fox_sheet.normalize_sheet(raw, square_canvas=settings["model"] == KOLORS_MODEL, fit_canvas=libtv or ark)
+        with trace.step("切图并检查角色图集", worker=worker) as stage:
+            png = fox_sheet.normalize_sheet(raw, square_canvas=drawing["model"] == KOLORS_MODEL, fit_canvas=fit_canvas)
             if len(png) > 128 * 1024:
                 raise ArtError("图集超出联机大小限制。")
             with Image.open(io.BytesIO(png)) as sheet:
@@ -616,15 +986,16 @@ def generate_atlas(description, settings, progress, cache_folder, trace, correct
             validate_atlas(image)
             trace.image(stage, "游戏角色图集", png)
             stage["preview"] = "movement"
-        if not (libtv or ark):
+        review_options = dict(worker=worker, cancel_event=cancel_event, model_override=model_override, max_tokens=max_tokens)
+        if not (fit_canvas or local_review):
             progress("正在检查 30 格的朝向和动作顺序…")
-            review_atlas(appearance, settings, image, cache_folder, trace)
+            review_atlas(appearance, settings, image, cache_folder, trace, **review_options)
         else:
-            with trace.step("角色图集检查方式") as stage:
+            with trace.step("角色图集检查方式", worker=worker) as stage:
                 stage["result"] = "当前绘图配置使用本地切图和布局校验。"
-        if subject and subject.get("standalone"):
+        if review_subject and subject and subject.get("standalone"):
             progress("正在核对图集是否保留物体本体…")
-            review_atlas(appearance, reviewer or settings, image, cache_folder, trace, subject=subject)
+            review_atlas(appearance, reviewer or settings, image, cache_folder, trace, subject=subject, **review_options)
     except ArtError as error:
         raise ServiceError(str(error)) from error
     except (ValueError, KeyError, IndexError, TypeError) as error:
@@ -634,7 +1005,9 @@ def generate_atlas(description, settings, progress, cache_folder, trace, correct
     return png, original_png_reference(raw)
 
 
-def review_atlas(description, settings, image, cache_folder, trace, *, subject=None):
+def review_atlas(description, settings, image, cache_folder, trace, *, subject=None, worker=None, cancel_event=None,
+                 max_tokens=None, model_override=None):
+    gen_workers.check_cancelled(cancel_event)
     sprites = image.resize((936, 780), Image.Resampling.NEAREST)
     paper = Image.new("RGB", sprites.size, "white")
     paper.paste(sprites, mask=sprites.getchannel("A"))
@@ -648,26 +1021,65 @@ def review_atlas(description, settings, image, cache_folder, trace, *, subject=N
         {"type": "image_url", "image_url": {"url": image_reference(review_image.getvalue())}},
     ]
     reviewed = ask_vision_model(settings, [{"role": "user", "content": content}], trace,
-                                title, review_image.getvalue())
+                                title, review_image.getvalue(), worker=worker, cancel_event=cancel_event,
+                                max_tokens=max_tokens, model_override=model_override)
     if subject:
-        with trace.step("检查主体一致性") as stage:
+        with trace.step("检查主体一致性", worker=worker) as stage:
             report = fox_sheet.validate_subject_review(reviewed, subject["name"])
             stage["result"] = report
         return
     if cache_folder:
         (cache_folder / "review.txt").write_text(reviewed, encoding="utf-8")
-    with trace.step("检查视觉报告") as stage:
+    with trace.step("检查视觉报告", worker=worker) as stage:
         fox_sheet.validate_review(reviewed)
         stage["result"] = "五行朝向、两格待机和四格移动均通过。"
 
 
 def combat_planner_config(settings):
-    # The text/vision call has its own credentials even when Ark or LibTV draws.
-    if settings.get("api_key"):
-        return {**settings, "model": DEFAULT_MODEL, "api_url": validated_api_url(settings["api_url"])}
-    if settings.get("openai_api_key"):
-        return {**settings, "model": OPENAI_MODEL}
-    raise ServiceError("请在生成服务设置填写战斗设计用的硅基流动 API Key。")
+    if not resolved_roles(settings)["planner"]["api_key"]:
+        raise ServiceError("请在生成服务设置填写战斗设计 / 视觉模型的 API Key。")
+    return settings
+
+
+def _raid_llm_role(settings):
+    roles = resolved_roles(settings)
+    if roles["planner"]["api_key"]:
+        return roles["planner"]
+    if roles["coordinator"]["api_key"]:
+        return roles["coordinator"]
+    raise ServiceError("未配置战斗设计模型(planner)的 API Key")
+
+
+def _strip_reasoning_tags(text):
+    if not isinstance(text, str):
+        return ""
+    return re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
+
+
+def _raid_text_completion(settings, messages, *, timeout=18):
+    """Lightweight synchronous JSON-only LLM completion for in-match Raid endpoints (bypasses EXECUTOR)."""
+    role = _raid_llm_role(settings)
+    base_url = api_adapters.validate_endpoint_url(role["api_url"], label="模型 API 地址")
+    for use_json_mode in (True, False):
+        url, headers, payload = api_adapters.build_chat_request(
+            protocol=role["protocol"],
+            base_url=base_url,
+            api_key=role["api_key"],
+            model=role["model"],
+            messages=messages,
+            max_tokens=1800,
+            json_mode=use_json_mode,
+        )
+        req = _provider_request(url, payload, headers, configured_url=role["api_url"])
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                reply = json.loads(read_limited(resp, 256 * 1024))
+            return _strip_reasoning_tags(api_adapters.parse_chat_response(role["protocol"], reply))
+        except url_error.HTTPError as err:
+            # Many OpenAI-compatible relays reject response_format={"type": "json_object"} with HTTP 400.
+            if use_json_mode and err.code == 400:
+                continue
+            raise
 
 
 def can_resume_design(record):
@@ -750,30 +1162,53 @@ def allow_automatic_split(history):
     return True
 
 
-def generate_combat_form(description, settings, progress, folder, trace, checkpoint=None, room_rules=None):
-    planner = {**settings, "model": DEFAULT_MODEL} if trace.record["mode"] == "demo" else combat_planner_config(settings)
+def generation_services(settings, progress, folder, trace, *, cancel_event=None):
+    job_event = cancel_event
+    report = progress
+    def planner():
+        if trace.record["mode"] in ("demo", "workshop_demo"):
+            return {**settings, "model": DEFAULT_MODEL}
+        return combat_planner_config(settings)
 
-    def ask(system, user, label, reference):
+    def ask(system, user, label, reference, *, worker=None, max_tokens=None, model_override=None,
+            cancel_event=None, progress=None):
+        cancel_event = job_event if cancel_event is None else cancel_event
+        gen_workers.check_cancelled(cancel_event)
         content = user if reference is None else [{"type": "image_url", "image_url": {"url": image_reference(reference)}},
                                                  {"type": "text", "text": user}]
         reference_label = "五个方向的释放帧" if label.endswith("释放点") else "定稿角色五向待机（设计参考）"
-        return ask_vision_model(planner, [{"role": "system", "content": system}, {"role": "user", "content": content}],
-                                trace, label, reference, reference_label=reference_label, progress=progress)
+        return ask_vision_model(planner(), [{"role": "system", "content": system}, {"role": "user", "content": content}],
+                                trace, label, reference, reference_label=reference_label, progress=progress or report,
+                                worker=worker, max_tokens=max_tokens, model_override=model_override, cancel_event=cancel_event)
 
-    def draw(prompt, reference, attack, label, **options):
-        return draw_game_sheet(settings, prompt, reference, trace, label, attack, **options)
+    def draw(prompt, reference, attack, label, *, worker=None, cancel_event=None, max_tokens=None,
+             model_override=None, reference_label=None, progress=None):
+        return draw_game_sheet(settings, prompt, reference, trace, label, attack, worker=worker,
+                               cancel_event=job_event if cancel_event is None else cancel_event,
+                               reference_label=reference_label, progress=progress or report)
 
-    def base(player_input, subject):
+    def base(player_input, subject, *, worker=None, cancel_event=None, progress=None, local_review=False,
+             review_subject=True, max_tokens=None, model_override=None):
+        cancel_event = job_event if cancel_event is None else cancel_event
         correction = ""
         for attempt in range(2):
+            gen_workers.check_cancelled(cancel_event)
             try:
-                return generate_atlas(player_input, settings, progress, folder, trace, correction,
-                                      subject=subject, reviewer=planner)
+                return generate_atlas(player_input, settings, progress or report, folder, trace, correction,
+                                      subject=subject, reviewer=planner() if review_subject and subject and subject.get("standalone") else None,
+                                      worker=worker, cancel_event=cancel_event, local_review=local_review,
+                                      review_subject=review_subject, max_tokens=max_tokens, model_override=model_override)
             except ServiceError as error:
                 if attempt or not isinstance(error.__cause__, ArtError):
                     raise
                 correction = str(error)
 
+    return {"ask": ask, "draw": draw, "base": base, "trace": trace, "cancel_event": job_event}
+
+
+def generate_combat_form(description, settings, progress, folder, trace, checkpoint=None, room_rules=None, *, cancel_event=None):
+    services = generation_services(settings, progress, folder, trace, cancel_event=cancel_event)
+    ask, draw, base = services["ask"], services["draw"], services["base"]
     tags, saved_input, saved_plan = None, None, None
     if checkpoint is not None:
         run_id, _, tags, atlas, reference, saved_input, saved_plan = checkpoint
@@ -792,12 +1227,22 @@ def generate_combat_form(description, settings, progress, folder, trace, checkpo
         return chat_form.generate(
             description, ask, draw, base, progress, trace, ServiceError,
             demo=(trace.record["mode"] == "demo"),
-            room_rules=room_rules,
+            room_rules=room_rules, settings=settings, cancel_event=cancel_event,
         )
 
     allow_auto_split = trace.record["mode"] != "demo" and allow_automatic_split(ROOT / "generated")
     return combat_form.generate(description, ask, draw, base, progress, trace, ServiceError, tags=tags,
                                 saved_input=saved_input, allow_auto_split=allow_auto_split, saved_plan=saved_plan)
+
+
+def _job_cancel_event(job_id):
+    with LOCK:
+        job = JOBS.get(job_id)
+        if job is None:
+            return threading.Event()
+        if job.get("cancel_event") is None:
+            job["cancel_event"] = threading.Event()
+        return job["cancel_event"]
 
 
 def run_job(job_id, description, settings, mode, checkpoint=None, room_rules=None):
@@ -810,12 +1255,16 @@ def run_job(job_id, description, settings, mode, checkpoint=None, room_rules=Non
     try:
         folder = ROOT / "generated" / job_id
         trace = combat_trace.Trace(folder, description, mode)
-        png = generate_combat_form(description, settings, progress, folder, trace, checkpoint, room_rules=room_rules)
+        event = _job_cancel_event(job_id)
+        gen_workers.check_cancelled(event)
+        png = generate_combat_form(description, settings, progress, folder, trace, checkpoint,
+                                   room_rules=room_rules, cancel_event=event)
+        gen_workers.check_cancelled(event)
         (folder / "combat-form.png").write_bytes(png)
         result = {"status": "ready", "name": description, "animation_mode": fox_sheet.MODE,
                   "pipeline_version": PIPELINE_VERSION,
                   "png_base64": base64.b64encode(png).decode()}
-    except (ServiceError, ArtError) as error:
+    except (ServiceError, ArtError, gen_scheduler.JobCancelledError) as error:
         result = {"status": "failed", "error": str(error)}
     except Exception as error:
         print("Generation failed:", type(error).__name__, flush=True)
@@ -825,9 +1274,7 @@ def run_job(job_id, description, settings, mode, checkpoint=None, room_rules=Non
             trace.finish(result["status"], result.get("error"))
         except OSError:
             print("Could not persist the combat trace.", flush=True)
-    with LOCK:
-        if job_id in JOBS:
-            JOBS[job_id].update(result)
+    return result
 
 
 def completed_workshop_jobs():
@@ -874,6 +1321,29 @@ def durable_workshop_job(job_id):
         return None
     folder = WORKSHOP_DIR / job_id
     record = combat_trace.read(folder)
+    if record and record.get("mode") == "challenge":
+        image = folder / "challenge-form.png"
+        try:
+            raw = record.get("challenge_design")
+            if raw is None:
+                step = next(item for item in record.get("steps", [])
+                            if item.get("title") == "设计闯关角色机制" and item.get("status") == "ready")
+                raw = json.loads(step["response"])
+            design = challenge_form.normalize(raw)
+        except (ValueError, TypeError, KeyError, StopIteration):
+            return None
+        result = {"animation_mode": fox_sheet.MODE, "challenge_design": json.dumps(design, ensure_ascii=False)}
+        try:
+            if record.get("status") == "ready" and image.is_file():
+                return {**result, "status": "ready", "png_base64": base64.b64encode(image.read_bytes()).decode()}
+            playable = folder / "challenge-playable.png"
+            if playable.is_file():
+                return {**result, "status": "failed", "playable_ready": True,
+                        "playable_png_base64": base64.b64encode(playable.read_bytes()).decode(),
+                        "error": record.get("error") or "外观绘制已中断，已完成的机制仍可使用。"}
+        except OSError:
+            pass
+        return None
     image = folder / "workshop-form.png"
     if not record or record.get("mode") not in ("workshop_game", "workshop_room", "workshop_lab", "workshop_demo") or record.get("status") != "ready" or not image.is_file():
         return None
@@ -917,45 +1387,26 @@ def workshop_atlas_checkpoint(run_id):
     return (run_id, atlas, reference)
 
 
-def generate_workshop_form(raw_spec, description, settings, progress, folder, trace, checkpoint=None):
+def generate_workshop_form(raw_spec, description, settings, progress, folder, trace, checkpoint=None, *, cancel_event=None):
     demo = trace.record["mode"] == "workshop_demo"
-    planner = {**settings, "model": DEFAULT_MODEL} if demo else combat_planner_config(settings)
-
-    def ask(system, user, label, reference):
-        content = user if reference is None else [{"type": "image_url", "image_url": {"url": image_reference(reference)}},
-                                                 {"type": "text", "text": user}]
-        reference_label = "五个方向的释放帧" if label.endswith("释放点") else "参考图"
-        return ask_vision_model(planner, [{"role": "system", "content": system}, {"role": "user", "content": content}],
-                                trace, label, reference, reference_label=reference_label, progress=progress)
-
-    def draw(prompt, reference, attack, label, **options):
-        return draw_game_sheet(settings, prompt, reference, trace, label, attack, **options)
+    services = generation_services(settings, progress, folder, trace, cancel_event=cancel_event)
+    ask, draw, base = services["ask"], services["draw"], services["base"]
 
     if checkpoint is not None:
         source_run_id, cached_atlas, cached_ref = checkpoint
 
-        def base(_, subject):
+        def base(_, subject, *, worker=None, cancel_event=None, progress=progress):
+            gen_workers.check_cancelled(cancel_event)
             progress("已复用 30 帧角色底图，直接进入工坊动作绘制…")
-            with trace.step("复用已校验的 30 帧角色底图") as stage:
+            with trace.step("复用已校验的 30 帧角色底图", worker=worker) as stage:
                 stage["result"] = {"来源记录": source_run_id}
                 trace.image(stage, "复用的 30 帧角色底图", cached_atlas)
                 stage["preview"] = "movement"
             (folder / "atlas.png").write_bytes(cached_atlas)
             (folder / "source.image").write_bytes(cached_ref)
             return cached_atlas, cached_ref
-    else:
-        def base(player_input, subject):
-            correction = ""
-            for attempt in range(2):
-                try:
-                    return generate_atlas(player_input, settings, progress, folder, trace, correction,
-                                          subject=subject, reviewer=planner)
-                except ServiceError as error:
-                    if attempt or not isinstance(error.__cause__, ArtError):
-                        raise
-                    correction = str(error)
-
-    return workshop_form.generate(raw_spec, description, ask, draw, base, progress, trace, ServiceError, demo=demo)
+    return workshop_form.generate(raw_spec, description, ask, draw, base, progress, trace, ServiceError,
+                                  demo=demo, settings=settings, cancel_event=cancel_event)
 
 
 def run_workshop_job(job_id, raw_spec, description, settings, mode, checkpoint=None):
@@ -969,12 +1420,16 @@ def run_workshop_job(job_id, raw_spec, description, settings, mode, checkpoint=N
         folder = WORKSHOP_DIR / job_id
         spec = workshop_form.normalize_workshop_spec(raw_spec, description)
         trace = combat_trace.Trace(folder, spec["description"], mode)
-        png = generate_workshop_form(raw_spec, description, settings, progress, folder, trace, checkpoint)
+        event = _job_cancel_event(job_id)
+        gen_workers.check_cancelled(event)
+        png = generate_workshop_form(raw_spec, description, settings, progress, folder, trace, checkpoint,
+                                     cancel_event=event)
+        gen_workers.check_cancelled(event)
         (folder / "workshop-form.png").write_bytes(png)
         result = {"status": "ready", "name": spec["name"], "animation_mode": fox_sheet.MODE,
                   "pipeline_version": PIPELINE_VERSION, "route": spec["route"], "route_label": spec["route_label"],
                   "png_base64": base64.b64encode(png).decode()}
-    except (ServiceError, ArtError, workshop_form.WorkshopError) as error:
+    except (ServiceError, ArtError, workshop_form.WorkshopError, gen_scheduler.JobCancelledError) as error:
         result = {"status": "failed", "error": str(error)}
     except Exception as error:
         print("Workshop generation failed:", type(error).__name__, flush=True)
@@ -984,116 +1439,429 @@ def run_workshop_job(job_id, raw_spec, description, settings, mode, checkpoint=N
             trace.finish(result["status"], result.get("error"))
         except OSError:
             print("Could not persist the workshop trace.", flush=True)
-    with LOCK:
-        if job_id in JOBS:
-            JOBS[job_id].update(result)
+    return result
+
+
+def td_job_folder(job_id):
+    if not isinstance(job_id, str) or not combat_trace.RUN_ID.fullmatch(job_id):
+        return None
+    # Resolve ROOT first so non-canonical workspace paths (e.g. macOS /var, Windows 8.3/subst)
+    # remain valid while symlinks/junctions inside td_generated are still rejected.
+    try:
+        base = ROOT.resolve() / "td_generated"
+        folder = base / job_id
+        for path in (base, folder, folder / "request.json", folder / "trace.json", folder / "trace.tmp", folder / "td-card.png",
+                     folder / "checkpoint.json", folder / "base-atlas.png", folder / "td-card-playable.png", folder / "td-card-base.png"):
+            if path.is_symlink() or (path.exists() and path.resolve() != path):
+                return None
+        return folder
+    except (OSError, RuntimeError):
+        return None
+
+
+def durable_td_job(job_id):
+    folder = td_job_folder(job_id)
+    if folder is None:
+        return None
+    try:
+        record = combat_trace.read(folder)
+        if record is None and (folder / "request.json").is_file():
+            with LOCK:
+                if job_id in JOBS:
+                    return td_job_snapshot(JOBS[job_id])
+            return {"status": "failed", "can_resume": False, "error": "生成服务已中断此任务，请重新提交卡牌。"}
+        if not isinstance(record, dict) or record.get("id") != job_id or record.get("mode") not in ("td_demo", "td_card"):
+            return None
+        playable = {"playable_ready": True} if (folder / "td-card-playable.png").is_file() else {}
+        if (folder / "td-card-base.png").is_file():
+            playable["base_ready"] = True
+        if record.get("status") == "failed":
+            return {**playable, "status": "failed", "can_resume": td_card_form.load_checkpoint(folder) is not None,
+                    "error": record.get("error") or "卡牌生成失败。"}
+        if record.get("status") == "running":
+            # A live job may have started between the HTTP memory and disk reads.
+            with LOCK:
+                if job_id in JOBS:
+                    return td_job_snapshot(JOBS[job_id])
+            return {**playable, "status": "failed", "can_resume": td_card_form.load_checkpoint(folder) is not None,
+                    "error": "生成服务已重启，请重新提交卡牌。"}
+        if record.get("status") != "ready" or not isinstance(record.get("td_result"), dict):
+            return None
+        with (folder / "td-card.png").open("rb") as file:
+            png = read_limited(file, 384 * 1024)
+        return {**record["td_result"], "status": "ready", "pipeline_version": record.get("pipeline_version", PIPELINE_VERSION),
+                "png_base64": base64.b64encode(png).decode("ascii")}
+    except (OSError, ServiceError, RuntimeError):
+        return None
+
+
+def td_job_snapshot(job):
+    if job["status"] == "failed":
+        return {"status": "failed", "error": job["error"], "can_resume": job.get("can_resume", False),
+                **{k: True for k in ("playable_ready", "base_ready") if job.get(k)}}
+    if job["status"] == "ready":
+        return {k: v for k, v in gen_scheduler.strip_internal_fields(job).items()
+                if k not in ("pipeline", "stage", "queue_position", "_trace", "blueprint_preview", "can_resume", "playable_ready", "base_ready")}
+    return {k: job[k] for k in ("status", "stage", "queue_position", "blueprint_preview", "playable_ready", "base_ready") if k in job}
+
+
+def run_td_job(job_id, description, settings, rules, demo, context, resume=False):
+    folder = ROOT / "td_generated" / job_id
+    cancel_event = _job_cancel_event(job_id)
+    def progress(stage):
+        with LOCK:
+            if job_id in JOBS:
+                JOBS[job_id]["stage"] = stage
+
+    def preview(value):
+        with LOCK:
+            if job_id in JOBS and JOBS[job_id]["status"] == "running":
+                JOBS[job_id].update(blueprint_preview=value, playable_ready=True)
+
+    def base_ready():
+        with LOCK:
+            if job_id in JOBS and JOBS[job_id]["status"] == "running":
+                JOBS[job_id]["base_ready"] = True
+
+    trace = None
+    try:
+        with combat_trace.folder_lock(folder):
+            gen_workers.check_cancelled(cancel_event)
+            previous = combat_trace.read(folder) if resume else None
+            trace = combat_trace.Trace(folder, description, "td_demo" if demo else "td_card", existing=previous)
+            trace.record.update(context, pipeline_version=PIPELINE_VERSION, status="running", error=None)
+            trace.save()
+            with LOCK:
+                JOBS[job_id]["_trace"] = trace
+        services = {} if demo else generation_services(settings, progress, folder, trace, cancel_event=cancel_event)
+        services.update(trace=trace, preview=preview, base_ready=base_ready)
+        options = dict(room_rules={**rules, **context}, trace_dir=folder, services=services,
+                       cancel_event=cancel_event, resume=resume)
+        if demo:
+            td_card_form.generate_td_card_demo(description, **options)
+        else:
+            td_card_form.generate_td_card(description, progress=progress, settings=settings, **options)
+        result = durable_td_job(job_id)
+        if result is None or result["status"] != "ready":
+            raise ServiceError("无法读取已生成的塔防卡牌。")
+    except Exception as error:
+        result = {"status": "failed", "error": str(error) if isinstance(error, (ArtError, ServiceError, gen_scheduler.JobCancelledError))
+                  else "塔防生成服务处理失败，请检查本机服务窗口。"}
+        if trace is not None:
+            try:
+                with combat_trace.folder_lock(folder):
+                    if trace.record.get("status") == "ready":
+                        return durable_td_job(job_id)
+                    trace.finish("failed", result["error"])
+                    result["can_resume"] = td_card_form.load_checkpoint(folder) is not None
+            except OSError:
+                pass
+    return result
+
+
+def td_job_action(job_id, action, body):
+    folder = td_job_folder(job_id)
+    if folder is None:
+        return 404, {"error": "塔防任务不存在。"}
+    with combat_trace.folder_lock(folder):
+        with LOCK:
+            memory = JOBS.get(job_id, {})
+            trace = memory.get("_trace")
+            event = memory.get("cancel_event")
+            job = td_job_snapshot(memory) if memory.get("pipeline") == "td" else None
+        job = job or durable_td_job(job_id)
+        if job is None:
+            if folder.is_dir() and (folder / "checkpoint.json").is_file():
+                return 409, {"status": "not_ready", "error": "任务记录缺失"}
+            return 404, {"error": "塔防任务不存在。"}
+        if action == "cancel":
+            if event and job["status"] in ("running", "queued"):
+                event.set()
+            return 200, {"job_id": job_id, "status": job["status"]}
+        cutoff = body.get("deadline_ms")
+        if cutoff is not None and (type(cutoff) is not int or cutoff <= 0):
+            raise ServiceError("deadline_ms 必须为正整数。")
+        if action == "degrade" and job["status"] == "ready" and cutoff is None:
+            if not (folder / "trace.json").is_file():
+                return 409, {"status": "not_ready", "error": "任务记录缺失，无法降级发布"}
+            return 200, dict(job, job_id=job_id)
+        saved = td_card_form.load_checkpoint(folder)
+        if action == "degrade":
+            if not saved or (cutoff is not None and saved[0]["base_ready_ms"] > cutoff):
+                if cutoff is not None and event and body.get("keep_drawing") is not True:
+                    event.set()
+                return 409, {"status": "not_ready", "error": "底图或蓝图尚未完成，无法降级发布"}
+            record = combat_trace.read(folder)
+            if not isinstance(record, dict):
+                return 409, {"status": "not_ready", "error": "任务记录缺失，无法降级发布"}
+            if record.get("status") == "ready":
+                ready = durable_td_job(job_id)
+                if ready is None:
+                    raise ServiceError("无法读取已生成的塔防卡牌。")
+                return 200, dict(ready, job_id=job_id)
+            if event:
+                event.set()
+            if trace is None:
+                if not isinstance(record, dict) or "description" not in record or "mode" not in record:
+                    return 409, {"status": "not_ready", "error": "任务记录缺失，无法降级发布"}
+                trace = combat_trace.Trace(folder, record["description"], record["mode"], existing=record)
+            state, atlas = saved
+            td_card_form.publish_card(trace, atlas, state, degraded=True)
+            ready = durable_td_job(job_id)
+            if ready is None:
+                raise ServiceError("无法读取降级发布的塔防卡牌。")
+            with LOCK:
+                if job_id in JOBS:
+                    JOBS[job_id].update(ready, finished=time.time())
+            return 200, dict(ready, job_id=job_id)
+
+        if job["status"] != "failed" or not saved:
+            return 409, {"error": "只有具有有效断点的失败任务可以续画。"}
+        record = combat_trace.read(folder)
+        if not isinstance(record, dict) or not all(k in record for k in ("description", "mode", "room_rules")):
+            return 409, {"error": "任务记录不完整，无法续画。"}
+        context = {k: record[k] for k in ("room_match_id", "owner_slot") if k in record}
+        args = (record["description"], configuration(), record["room_rules"], record["mode"] == "td_demo", context, True)
+        ack = enqueue_job("补绘缺失图集中…", run_td_job, args, pipeline="td", job_id=job_id,
+                          replace_failed=True, blueprint_preview=td_card_form.blueprint_preview(saved[0]["payload"]))
+        if ack is None:
+            return 429, {"error": "生成队列已满，请稍后再试。"}
+        return 202, dict(ack, resumed=True)
+
+
+def _queue_depth():
+    # Caller holds LOCK.
+    return gen_scheduler.queue_depth(JOBS)
+
+
+def _start_job(job_id, stage, run, args):
+    try:
+        with LOCK:
+            JOBS[job_id]["stage"] = stage
+        result = run(job_id, *args)
+    except gen_scheduler.JobCancelledError as error:
+        result = {"status": "failed", "error": str(error)}
+    except Exception as error:
+        print("Job failed:", type(error).__name__, flush=True)
+        result = {"status": "failed", "error": "生成服务处理失败，请检查本机服务窗口。"}
+    gen_scheduler.complete_and_promote(JOBS, LOCK, job_id, result, EXECUTOR)
+
+
+def enqueue_job(stage, run, args, **fields):
+    try:
+        return gen_scheduler.enqueue(JOBS, LOCK, EXECUTOR, MAX_QUEUED_JOBS, stage, run, args,
+                                     start_fn=_start_job, **fields)
+    except RuntimeError as error:
+        raise ServiceError("生成服务正在关闭。") from error
+
+
+def enqueue_td_request(request_id, description, settings, rules, demo, context):
+    args = (description, settings, rules, demo, context)
+    if request_id is None:
+        return enqueue_job("正在准备塔防卡牌…", run_td_job, args, pipeline="td")
+    if not isinstance(request_id, str) or not combat_trace.RUN_ID.fullmatch(request_id):
+        raise ServiceError("request_id 需要 32 位小写十六进制 UUID。")
+    signature = hashlib.sha256(json.dumps([description, rules, demo, context], sort_keys=True).encode()).hexdigest()
+    job_id = uuid5(NAMESPACE_URL, "td/cards/" + request_id).hex
+    folder = td_job_folder(job_id)
+    if folder is None:
+        raise ServiceError("卡牌任务目录无效。")
+    receipt = folder / "request.json"
+
+    def persist(ack):
+        # Publish the receipt before a paid worker can start, including for queued jobs.
+        folder.mkdir(parents=True, exist_ok=True)
+        with receipt.open("x", encoding="utf-8") as file:
+            json.dump({"signature": signature, "ack": ack}, file)
+
+    with TD_RECEIPT_LOCK:
+        try:
+            if receipt.is_file():
+                saved = json.loads(receipt.read_text(encoding="utf-8"))
+                if saved["signature"] != signature:
+                    raise ServiceError("request_id 已用于不同的卡牌请求。")
+                return saved["ack"]
+            return enqueue_job("正在准备塔防卡牌…", run_td_job, args, pipeline="td",
+                               job_id=job_id, before_dispatch=persist)
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            raise ServiceError("无法读写卡牌接单回执，请检查房主生成服务的存储。") from error
+
+
+def run_challenge_job(job_id, description, settings):
+    event = _job_cancel_event(job_id)
+    def progress(stage):
+        with LOCK:
+            if job_id in JOBS:
+                JOBS[job_id]["stage"] = stage
+
+    trace = None
+    try:
+        gen_workers.check_cancelled(event)
+        folder = WORKSHOP_DIR / job_id
+        trace = combat_trace.Trace(folder, description, "challenge")
+
+        def publish_preview(design):
+            png = challenge_form.playable_atlas(design, job_id)
+            td_card_form.atomic_write(folder / "challenge-playable.png", png)
+            with LOCK:
+                if job_id in JOBS:
+                    JOBS[job_id].update(playable_ready=True, challenge_design=json.dumps(design, ensure_ascii=False),
+                                        playable_png_base64=base64.b64encode(png).decode())
+
+        services = generation_services(settings, progress, folder, trace, cancel_event=event)
+        services["progress"] = progress
+        design, png = challenge_form.generate(description, services, trace, settings=settings,
+                                              cancel_event=event, preview=publish_preview)
+        td_card_form.atomic_write(folder / "challenge-form.png", png)
+        result = {"status": "ready", "animation_mode": fox_sheet.MODE,
+                  "challenge_design": json.dumps(design, ensure_ascii=False),
+                  "png_base64": base64.b64encode(png).decode()}
+    except (ServiceError, ArtError, workshop_form.WorkshopError, ValueError, gen_scheduler.JobCancelledError) as error:
+        result = {"status": "failed", "error": str(error)}
+    except Exception as error:
+        print("Challenge generation failed:", type(error).__name__, flush=True)
+        result = {"status": "failed", "error": "魔女的变身准备失败，请检查本机服务。"}
+    if trace is not None:
+        try:
+            trace.finish(result["status"], result.get("error"))
+        except OSError:
+            pass
+    return result
+
+
+def enqueue_challenge(description, settings):
+    return enqueue_job("魔女已接听…", run_challenge_job, (description, settings),
+                       pipeline="challenge", description=description, mode="challenge")
 
 
 def enqueue_workshop(raw_spec, description, settings, mode, checkpoint=None):
     spec = workshop_form.normalize_workshop_spec(raw_spec, description)
-    with LOCK:
-        now = time.time()
-        if any(job["status"] == "running" for job in JOBS.values()):
-            return None, spec
-        for key in list(JOBS):
-            if now - JOBS[key]["created"] > 3600:
-                del JOBS[key]
-        while len(JOBS) >= 32:
-            del JOBS[min(JOBS, key=lambda key: JOBS[key]["created"])]
-        job_id = uuid4().hex
-        JOBS[job_id] = {"status": "running", "created": now, "stage": f"已进入{spec['route_label']}…",
-                        "route": spec["route"], "route_label": spec["route_label"], "pipeline": "workshop"}
-    EXECUTOR.submit(run_workshop_job, job_id, raw_spec, description, settings, mode, checkpoint)
-    return job_id, spec
+    ack = enqueue_job(f"已进入{spec['route_label']}…", run_workshop_job,
+                      (raw_spec, description, settings, mode, checkpoint), pipeline="workshop",
+                      route=spec["route"], route_label=spec["route_label"], description=description, mode=mode)
+    return ack, spec
 
 
 def enqueue_combat(description, settings, mode, checkpoint=None, room_rules=None):
-    with LOCK:
-        now = time.time()
-        if any(job["status"] == "running" for job in JOBS.values()):
-            return None
-        for key in list(JOBS):
-            if now - JOBS[key]["created"] > 3600:
-                del JOBS[key]
-        while len(JOBS) >= 32:
-            del JOBS[min(JOBS, key=lambda key: JOBS[key]["created"])]
-        job_id = uuid4().hex
-        JOBS[job_id] = {"status": "running", "created": now, "stage": "正在准备逐帧动画…"}
-    EXECUTOR.submit(run_job, job_id, description, settings, mode, checkpoint, room_rules)
-    return job_id
+    return enqueue_job("正在准备逐帧动画…", run_job, (description, settings, mode, checkpoint, room_rules),
+                       description=description, mode=mode)
 
 
-SETUP_HTML = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>狐狸游戏 AI 服务</title><style>
-body{font-family:system-ui;background:#eaf0eb;color:#21392e;max-width:600px;margin:60px auto;padding:24px}
-label,input,button,select{display:block;width:100%;box-sizing:border-box;margin:12px 0}
-input,button,select{font:inherit;padding:12px;border:1px solid #afc5b7;border-radius:6px}
-button{background:#245c47;color:white;cursor:pointer}p{line-height:1.7}
-</style><h1>狐狸游戏 AI 形态</h1>
-<p>只输入角色名时先补全描述，再绘制待机与移动。技能设计和绘图会沿用这份描述。</p>
+SETUP_HTML = """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>生成服务设置 · 魔女小屋</title>
+<style>
+:root{font:16px/1.55 "Microsoft YaHei",system-ui,sans-serif;color:#203b34;background:#f1f5f1;color-scheme:light}
+*{box-sizing:border-box}body{margin:0}main{max-width:870px;margin:auto;padding:42px 22px 64px}
+header{border-bottom:1px solid #c8d4cc;margin-bottom:22px;padding-bottom:16px}h1{font-size:2rem;margin:0}
+nav{display:flex;flex-wrap:wrap;gap:18px;margin-top:8px}a{color:#245d49}section{background:white;border:1px solid #ccd8cf;
+border-radius:12px;padding:22px 24px;margin:16px 0}h2{font-size:1.18rem;margin:0 0 15px;color:#204f3c}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 20px}.wide{grid-column:1/-1}
+label{display:grid;gap:5px;font-weight:600}input,select,button{font:inherit}
+input:not([type=checkbox]),select{border:1px solid #9daea3;border-radius:5px;width:100%;padding:8px 10px;color:inherit;background:white}
+input:focus-visible,select:focus-visible,button:focus-visible{outline:3px solid #528572;outline-offset:2px}
+.check{display:flex;gap:9px;align-items:center}.check input{width:18px;height:18px;accent-color:#275e48}
+.note{font-size:.87rem;color:#52665a;margin:12px 0 0}.actions{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+button{border:0;border-radius:6px;color:white;background:#24573f;padding:10px 23px;font-weight:600;cursor:pointer}
+button:disabled{opacity:.55;cursor:wait}#result{margin:0}#result.error{color:#992f2f}
+@media(max-width:580px){main{padding:24px 14px}.grid{grid-template-columns:1fr}section{padding:18px}h1{font-size:1.6rem}}
+</style></head><body><main>
+<header><h1>角色生成服务设置</h1><nav aria-label="工作台"><a href="/workshop">工坊工作台</a>
+<a href="/combat">战斗形态工作台</a><a href="http://127.0.0.1:8766/">绘图测试台</a></nav></header>
 <form id="settings">
-<label>游戏绘图模型<select id="model">
-<option value="Qwen/Qwen-Image-Edit-2509">Qwen-Image-Edit-2509</option>
-<option value="Kwai-Kolors/Kolors">Kolors</option>
-<option value="gpt-image-2.5-sunburst">OpenAI GPT Image</option>
-<option value="doubao-seedream-5-0-pro-260628">火山方舟 · Seedream 5.0 Pro</option>
-<option value="doubao-seedream-5-0-flash-260915">火山方舟 · Seedream 5.0 Flash（测试省费）</option>
-<option value="doubao-seedream-5-5-261028">火山方舟 · Seedream 5.5</option>
-<option value="libtv-seedream-5.5">LibTV · Seedream 5.5</option></select></label>
-<p id="libtv-status" hidden><span id="libtv-state"></span> <a href="http://127.0.0.1:8766/?provider=libtv">在测试台连接 LibTV</a></p>
-<div id="ark-settings" hidden>
-<label>火山方舟 API Key<input id="ark_api_key" type="password" autocomplete="off"></label>
-<p>请在火山方舟北京区域开通所选的 Seedream 模型。5.0 Pro / Flash 使用纯白底，程序自动切成透明图集。</p>
-</div>
-<div id="legacy-settings">
-<label>图像 API 地址<input id="api_url" required
-value="https://api.siliconflow.cn/v1/images/generations"></label>
-<label>OpenAI API Key<input id="openai_api_key" type="password" autocomplete="off"
-placeholder="可单独配置，留空使用已有设置"></label>
-<p><a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">在 OpenAI 平台创建 API Key</a></p>
-</div>
-<label>战斗设计 · 硅基流动 API Key<input id="api_key" type="password" autocomplete="off"
-placeholder="留空使用已有设置，也可使用已配置的 OpenAI"></label>
-<button>保存配置</button></form><p id="result"></p>
-<p>开房的电脑运行此服务。房间玩家在游戏中直接生成，使用所选平台的额度。</p>
-<p><a href="http://127.0.0.1:8766/">去测试台对比模型</a></p>
-<p><a href="/workshop">打开工坊角色生成工作台（魔女小屋专用）</a></p>
-<p><a href="/combat">打开旧版问女巫战斗形态测试台</a></p>
-<script>
-const field=(id)=>document.getElementById(id);
-const model=field('model');
-const isArk=()=>['doubao-seedream-5-5-261028','doubao-seedream-5-0-flash-260915','doubao-seedream-5-0-pro-260628'].includes(model.value);
-const showSettings=()=>{
-field('libtv-status').hidden=model.value!=='libtv-seedream-5.5';
-field('ark-settings').hidden=!isArk();
-field('legacy-settings').hidden=isArk();
-field('api_url').disabled=isArk();
+<section><h2>绘图模型 API</h2><div class="grid">
+<label>模型预设<select id="model">__MODELS__</select></label>
+<label>绘图协议<select id="drawing_protocol">__DRAW_PROTOCOLS__</select></label>
+<label class="wide">绘图 API 地址<input id="drawing_api_url" type="url" placeholder="留空使用预设地址" spellcheck="false"></label>
+<label>绘图模型名<input id="drawing_model" placeholder="使用自定义预设时必填" spellcheck="false"></label>
+<label>绘图 API Key<input id="drawing_api_key" type="password" autocomplete="new-password"></label>
+<label class="wide check"><input id="clear_drawing_api_key" type="checkbox">清除已保存的绘图独立 Key</label>
+<label class="wide">图片返回字段路径<input id="image_result_path" placeholder="可选，例如 data.0.b64_json" spellcheck="false"></label>
+</div><p class="note" id="provider-state"></p><a id="libtv-login" href="http://127.0.0.1:8766/?provider=libtv" hidden>连接 LibTV 账户</a></section>
+<section><h2>战斗设计 / 视觉模型 API</h2><div class="grid">
+<label>设计协议<select id="planner_protocol">__CHAT_PROTOCOLS__</select></label>
+<label>设计 / 视觉模型名<input id="review_model" spellcheck="false"></label>
+<label class="wide">设计 API 地址<input id="planner_api_url" type="url" placeholder="HTTPS 或本机、局域网 HTTP 网关" spellcheck="false"></label>
+<label class="wide">设计 API Key<input id="planner_api_key" type="password" autocomplete="new-password"></label>
+<label class="wide check"><input id="clear_planner_api_key" type="checkbox">清除已保存的设计独立 Key</label>
+</div></section>
+<section><h2>快速协调模型与并发加速</h2><div class="grid">
+<label>协调协议<select id="coordinator_protocol">__CHAT_PROTOCOLS__</select></label>
+<label>协调模型名<input id="coordinator_model" placeholder="留空复用设计模型" spellcheck="false"></label>
+<label class="wide">协调 API 地址<input id="coordinator_api_url" type="url" placeholder="留空复用设计模型地址" spellcheck="false"></label>
+<label>协调 API Key<input id="coordinator_api_key" type="password" autocomplete="new-password"></label>
+<label>最大并发生成任务数<input id="max_concurrent_jobs" type="number" min="1" max="8" step="1" required></label>
+<label class="wide check"><input id="clear_coordinator_api_key" type="checkbox">清除协调独立 Key，同源时复用设计 Key</label>
+<label class="wide check"><input id="fast_local_anchors" type="checkbox">使用极速本地轮廓定位释放点</label>
+</div></section><div class="actions"><button id="save" disabled>保存设置</button><p id="result" role="status" aria-live="polite"></p></div>
+</form></main><script>
+const form=document.getElementById('settings'), get=id=>document.getElementById(id);
+const roles=['drawing','planner','coordinator'];
+let config;
+function message(text,error=false){get('result').textContent=text;get('result').classList.toggle('error',error)}
+function presetChanged(){
+  const custom=get('model').value==='custom';
+  get('drawing_model').required=custom;
+  get('libtv-login').hidden=!(get('drawing_protocol').value==='libtv'||get('model').value==='libtv-seedream-5.5');
+}
+async function loadConfig(){
+  const response=await fetch('/v1/config',{cache:'no-store'});
+  if(!response.ok)throw Error('读取配置失败。');
+  config=await response.json();
+  for(const field of form.querySelectorAll('input:not([type=password]),select')){
+    if(field.type==='checkbox')field.checked=config[field.id];else field.value=config[field.id]??'';
+  }
+  for(const role of roles){
+    const field=get(role+'_api_key');field.value='';
+    field.readOnly=config[role+'_key_readonly'];
+    field.placeholder=config[role+'_key_independent']?'已配置独立 Key，留空保留':'输入 API Key';
+    if(!config[role+'_key_independent'] && config[role+'_key_configured'])
+      field.placeholder=role==='coordinator'?'复用设计模型 Key':'复用同源平台 Key';
+    if(field.readOnly)field.placeholder='已通过环境变量配置';
+    const clear=get('clear_'+role+'_api_key');
+    clear.checked=false;
+    clear.disabled=field.readOnly||!config[role+'_key_independent'];
+  }
+  get('provider-state').textContent='旧版凭据：方舟 '+(config.ark_configured?'已配置':'未配置')+' · OpenAI '+
+    (config.openai_configured?'已配置':'未配置')+' · LibTV '+(config.libtv_configured?'已连接':'未连接');
+  if(!config.drawing_api_url && config.api_url)get('drawing_api_url').title='原有 API 地址：'+config.api_url;
+  presetChanged();
+}
+get('model').onchange=()=>{
+  if(get('model').value!=='custom'){
+    get('drawing_model').value='';
+    get('drawing_protocol').value='auto';
+    get('drawing_api_url').value='';
+    get('image_result_path').value='';
+  }
+  presetChanged();
 };
-model.addEventListener('change',showSettings);
-fetch('/v1/config').then(r=>r.json()).then(data=>{
-field('api_url').value=data.api_url;
-if([...model.options].some(option=>option.value===data.model))model.value=data.model;
-field('libtv-state').textContent=data.libtv_configured?'LibTV 已连接，生图使用该账户积分。':'请先授权 LibTV。';
-showSettings();
-field('ark_api_key').placeholder=data.ark_configured?'已配置，留空保留':'输入火山方舟 API Key';
-field('openai_api_key').placeholder=data.openai_configured?'已配置，留空保留':'在 OpenAI API 平台创建';
-}).catch(()=>{field('result').textContent='当前配置读取失败，请检查生成服务。'});
-document.getElementById('settings').onsubmit=async(e)=>{
-e.preventDefault();const result=document.getElementById('result');
-try{const data={model:model.value};
-for(const key of isArk()?['ark_api_key','api_key']:['api_url','api_key','openai_api_key']) data[key]=field(key).value;
-const r=await fetch('/v1/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
-const reply=await r.json();result.textContent=reply.error||'配置已保存，可以回到游戏生成形态。';
-if(r.ok){
-for(const key of ['openai_api_key','ark_api_key']){
-if(data[key])field(key).placeholder='已配置，留空保留';
-field(key).value='';
-}
-field('api_key').value='';
-}
-}catch(e){result.textContent='保存失败，请确认服务仍在运行。'}};
-</script></html>"""
+get('drawing_protocol').onchange=presetChanged;
+form.onsubmit=async event=>{
+  event.preventDefault();get('save').disabled=true;message('正在保存…');
+  try{
+    const data={};
+    for(const field of form.querySelectorAll('input,select')){
+      data[field.id]=field.type==='checkbox'?field.checked:field.type==='number'?field.valueAsNumber:field.value;
+    }
+    const response=await fetch('/v1/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+    const reply=await response.json();if(!response.ok)throw Error(reply.error||'保存失败。');
+    for(const role of roles)get(role+'_api_key').value='';
+    await loadConfig();message(reply.restart_required?'已保存。重启生成服务后，并发任务数生效。':'设置已保存。');
+  }catch(error){message(error.message,true)}finally{get('save').disabled=false}
+};
+loadConfig().then(()=>{get('save').disabled=false}).catch(()=>message('无法读取设置，请刷新页面重试。',true));
+</script></body></html>"""
+
+_PROTOCOL_LABELS = {"auto": "自动", "openai": "OpenAI 兼容", "anthropic": "Anthropic 原生", "gemini": "Gemini 原生",
+                    "siliconflow": "硅基流动", "ark": "火山方舟", "libtv": "LibTV"}
+def _setup_options(labels):
+    return "".join(f'<option value="{key}">{value}</option>' for key, value in labels.items())
+
+
+SETUP_HTML = (SETUP_HTML.replace("__MODELS__", _setup_options({k: v["label"] for k, v in GAME_MODELS.items()}))
+              .replace("__DRAW_PROTOCOLS__", _setup_options({k: _PROTOCOL_LABELS[k] for k in api_adapters.DRAWING_PROTOCOLS}))
+              .replace("__CHAT_PROTOCOLS__", _setup_options({k: _PROTOCOL_LABELS[k] for k in api_adapters.CHAT_PROTOCOLS})))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1119,7 +1887,11 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def local_configuration(self):
-        if not ipaddress.ip_address(self.client_address[0]).is_loopback:
+        port = self.server.server_port
+        local_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+        if port == 80:
+            local_hosts.update(("127.0.0.1", "localhost", "[::1]"))
+        if not ipaddress.ip_address(self.client_address[0]).is_loopback or self.headers.get("Host", "").lower() not in local_hosts:
             self.reply(403, {"error": "请在运行生成服务的电脑上配置图像 API。"})
             return False
         origin = self.headers.get("Origin")
@@ -1177,6 +1949,15 @@ class Handler(BaseHTTPRequestHandler):
                 record.update(status="failed", error="服务已重启。已记录的步骤仍可查看。")
         return record
 
+    def pending_lab_record(self, job_id, pipeline):
+        with LOCK:
+            job = JOBS.get(job_id)
+            if not job or job.get("pipeline", "combat") != pipeline or job["status"] not in ("queued", "running"):
+                return None
+            return {"id": job_id, "mode": job["mode"], "description": job["description"], "status": job["status"],
+                    "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(job["created"])), "steps": [],
+                    "stage": job["stage"], "queue_position": job["queue_position"], "route_label": job.get("route_label")}
+
     def get_combat(self, path):
         if not self.combat_origin():
             return
@@ -1186,14 +1967,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/combat/options":
             settings = configuration()
-            try:
-                planner = combat_planner_config(settings)
-                planner_model = OPENAI_VISION_MODEL if planner["model"] == OPENAI_MODEL else planner["review_model"]
-            except ServiceError:
-                planner_model = None
-            self.reply(200, {"drawing": settings["model"], "planner": planner_model,
-                             "configured": bool(planner_model) and drawing_configured(settings),
-                             "demo_description": combat_trace.DEMO_DESCRIPTION})
+            self.reply(200, {**model_options(settings), "demo_description": combat_trace.DEMO_DESCRIPTION})
             return
         if path == "/api/combat/runs":
             self.reply(200, {"runs": [self.combat_record(run) for run in combat_trace.recent(ROOT / "generated")]})
@@ -1201,7 +1975,7 @@ class Handler(BaseHTTPRequestHandler):
         parts = path.split("/")
         if len(parts) in (5, 6) and parts[1:4] == ["api", "combat", "runs"] and combat_trace.RUN_ID.fullmatch(parts[4]):
             folder = ROOT / "generated" / parts[4]
-            record = self.combat_record(combat_trace.read(folder))
+            record = self.combat_record(combat_trace.read(folder)) or self.pending_lab_record(parts[4], "combat")
             if record:
                 if len(parts) == 5:
                     record["can_resume_design"] = can_resume_design(record)
@@ -1233,16 +2007,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/workshop/options":
             settings = configuration()
-            try:
-                planner = combat_planner_config(settings)
-                planner_model = OPENAI_VISION_MODEL if planner["model"] == OPENAI_MODEL else planner["review_model"]
-            except ServiceError:
-                planner_model = None
+            options = model_options(settings)
             self.reply(200, {
-                "drawing": settings["model"],
-                "drawing_label": GAME_MODELS.get(settings["model"], {}).get("label", settings["model"]),
-                "planner": planner_model,
-                "configured": bool(planner_model) and drawing_configured(settings),
+                **options,
+                "drawing_label": GAME_MODELS.get(options["drawing"], {}).get("label", options["drawing"]),
                 "presets": workshop_form.PRESETS,
                 "catalog": {
                     "actions": workshop_form.ACTION_LABELS,
@@ -1278,7 +2046,7 @@ class Handler(BaseHTTPRequestHandler):
         parts = path.split("/")
         if len(parts) in (5, 6) and parts[1:4] == ["api", "workshop", "runs"] and combat_trace.RUN_ID.fullmatch(parts[4]):
             folder = WORKSHOP_DIR / parts[4]
-            record = self.combat_record(combat_trace.read(folder))
+            record = self.combat_record(combat_trace.read(folder)) or self.pending_lab_record(parts[4], "workshop")
             if record:
                 if len(parts) == 5:
                     record["can_reuse_atlas"] = (folder / "atlas.png").is_file() and (folder / "source.image").is_file()
@@ -1295,7 +2063,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404, {"error": "工坊记录不存在。"})
 
     def do_GET(self):
-        path = urllib.parse.urlsplit(self.path).path
+        path = url_parse.urlsplit(self.path).path
         if path in WORKSHOP_ROUTES or path.startswith("/api/workshop/"):
             self.get_workshop(path)
             return
@@ -1304,12 +2072,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/v1/config":
             if self.local_configuration():
-                settings = configuration()
-                self.reply(200, {"api_url": settings["api_url"], "model": settings["model"],
-                                 "openai_configured": bool(settings["openai_api_key"]),
-                                 "ark_configured": bool(settings["ark_api_key"]),
-                                 "libtv_configured": libtv_drawing.configured(LIBTV_DIRECTORY),
-                                 "models": list(GAME_MODELS)})
+                self.reply(200, public_configuration(configuration()))
             return
         if self.path == "/":
             if not self.local_configuration():
@@ -1319,6 +2082,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(content)))
             self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(content)
             return
@@ -1327,10 +2092,16 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/health":
             settings = configuration()
             with LOCK:
-                running = any(job["status"] == "running" for job in JOBS.values())
-            self.reply(200, {"status": "ok", "configured": drawing_configured(settings) and bool(settings["api_key"] or settings["openai_api_key"]), "model": settings["model"],
-                             "pipeline_version": PIPELINE_VERSION, "generation_running": running,
-                             "room_workshop": True, "workshop_pipeline": True})
+                running, queued = gen_scheduler.active_counts(JOBS)
+            options = model_options(settings)
+            self.reply(200, {"status": "ok", "configured": options["configured"], "model": options["drawing"],
+                             "pipeline_version": PIPELINE_VERSION, "generation_running": bool(running),
+                             "challenge_binding_version": 2, "challenge_pipeline": True,
+                             "challenge_pipeline_version": 1, "challenge_playable": True,
+                             "active_jobs": running, "max_concurrent_jobs": gen_scheduler.executor_capacity(EXECUTOR),
+                             "room_workshop": True, "workshop_pipeline": True, "queue_depth": running + queued,
+                             "td_pipeline": True, "td_playable": True, "td_fast_single_sheet": True, "td_idempotent_submit": True, "td_degrade_and_resume": True,
+                             "td_pipeline_version": td_card_form.TD_PIPELINE_VERSION})
             return
         if self.path == "/v1/forms/completed":
             self.reply(200, {"jobs": completed_game_jobs()})
@@ -1338,29 +2109,57 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/v1/workshop/completed":
             self.reply(200, {"jobs": completed_workshop_jobs()})
             return
+        partial = re.fullmatch(r"/v1/td/jobs/([a-f0-9]{32})/(playable|base)", path)
+        if partial:
+            job_id, kind = partial.groups()
+            folder = td_job_folder(job_id)
+            if folder is None or not folder.is_dir():
+                self.reply(404, {"error": "塔防任务不存在。"})
+                return
+            try:
+                with combat_trace.folder_lock(folder), (folder / f"td-card-{kind}.png").open("rb") as f:
+                    png = read_limited(f, 384 * 1024)
+            except (OSError, ServiceError):
+                self.reply(409, {"status": "not_ready", "error": "底图尚未就绪。" if kind == "base" else "即玩版尚未就绪。"})
+                return
+            self.reply(200, dict(job_id=job_id, status="base_ready" if kind == "base" else "playable", animation_mode=fox_sheet.MODE,
+                                 png_base64=base64.b64encode(png).decode("ascii")))
+            return
+        if path.startswith("/v1/td/jobs/"):
+            job_id = path.removeprefix("/v1/td/jobs/")
+            if not combat_trace.RUN_ID.fullmatch(job_id):
+                self.reply(404, {"error": "塔防任务不存在。"})
+                return
+            with LOCK:
+                memory = JOBS.get(job_id)
+                job = td_job_snapshot(memory) if memory and memory.get("pipeline") == "td" else None
+            job = job or durable_td_job(job_id)
+            if job is None:
+                self.reply(404, {"error": "塔防任务不存在。"})
+            else:
+                self.reply(200, dict(job, job_id=job_id))
+            return
         if self.path.startswith("/v1/workshop/jobs/"):
             job_id = self.path.removeprefix("/v1/workshop/jobs/")
             with LOCK:
                 job = dict(JOBS[job_id]) if job_id in JOBS else None
-            if job is None:
+            if job is None or job.get("pipeline") == "td":
                 job = durable_workshop_job(job_id)
             if job is None:
                 self.reply(404, {"error": "工坊任务已过期或不存在。"})
             else:
-                job.pop("created", None)
-                self.reply(200, dict(job, job_id=job_id))
+                self.reply(200, dict(gen_scheduler.strip_internal_fields(job), job_id=job_id))
             return
         if self.path.startswith("/v1/jobs/"):
             job_id = self.path.removeprefix("/v1/jobs/")
             with LOCK:
                 job = dict(JOBS[job_id]) if job_id in JOBS else None
-            if job is None:
+            if job is None or job.get("pipeline") == "td":
                 job = durable_game_job(job_id)
             if job is None:
                 self.reply(404, {"error": "任务已过期或不存在。"})
             else:
-                job.pop("created", None)
-                self.reply(200, dict(job, job_id=job_id))
+                self.reply(200, dict(gen_scheduler.strip_internal_fields(job), job_id=job_id))
             return
         self.reply(404, {"error": "接口不存在。"})
 
@@ -1369,42 +2168,63 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/v1/config":
                 if not self.local_configuration():
                     return
+                self.reply(200, save_configuration(self.body()))
+                return
+            if self.path in ("/v1/raid/hero-evolve", "/v1/raid/boss-summon", "/v1/raid/boss-calamity", "/v1/raid/boss-spell", "/v1/raid/boss-plan"):
+                if not self.authorized():
+                    return
                 body = self.body()
-                current = configuration()
-                selected = body.get("model", current["model"])
-                if not isinstance(selected, str) or selected not in GAME_MODELS:
-                    raise ServiceError("请选择受支持的绘图模型。")
-                changed = {"model": selected}
-                if selected in ARK_MODELS:
-                    key_fields = ("ark_api_key", "api_key")
+                settings = configuration()
+                ask_llm = None
+                llm_diag = []
+                try:
+                    _raid_llm_role(settings)
+
+                    def _ask_raid(messages):
+                        try:
+                            return _raid_text_completion(settings, messages, timeout=26)
+                        except Exception as exc:
+                            note = f"{type(exc).__name__}: {exc}"[:120]
+                            llm_diag.append(note)
+                            sys.stderr.write(f"[RaidAI] LLM request failed, falling back to local rules: {note}\n")
+                            raise
+
+                    ask_llm = _ask_raid
+                except ServiceError as exc:
+                    llm_diag.append(str(exc)[:120])
+                    ask_llm = None
+
+                if self.path == "/v1/raid/hero-evolve":
+                    result = raid_ai.hero_evolve(body, ask_llm=ask_llm)
+                elif self.path == "/v1/raid/boss-summon":
+                    result = raid_ai.boss_summon(body, ask_llm=ask_llm)
+                elif self.path == "/v1/raid/boss-calamity":
+                    result = raid_ai.boss_calamity(body, ask_llm=ask_llm)
+                elif self.path == "/v1/raid/boss-plan":
+                    result = raid_ai.boss_plan(body, ask_llm=ask_llm)
                 else:
-                    new_url = validated_api_url(body.get("api_url", current["api_url"]))
-                    try:
-                        old_host = urllib.parse.urlsplit(current["api_url"]).netloc
-                    except ValueError:
-                        old_host = ""
-                    new_host = urllib.parse.urlsplit(new_url).netloc
-                    if new_host != old_host and not str(body.get("api_key", "")).strip():
-                        raise ServiceError("切换 API 平台时，请填写该平台的 API Key。")
-                    changed["api_url"] = new_url
-                    key_fields = ("api_key", "openai_api_key")
-                for name in key_fields:
-                    value = body.get(name)
-                    if isinstance(value, str) and value.strip():
-                        changed[name] = value.strip()
-                current.update(changed)
-                if current["model"] == libtv_drawing.MODEL_ID:
-                    if not drawing_configured(current):
-                        raise ServiceError("请先在测试台连接 LibTV 账号。")
-                else:
-                    drawing_endpoint(current)
-                with LOCK:
-                    data = stored_configuration()
-                    data.update(changed)
-                    temporary = ROOT / "config.tmp"
-                    temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
-                    temporary.replace(ROOT / "config.json")
-                self.reply(200, {"status": "saved"})
+                    result = raid_ai.boss_spell(body, ask_llm=ask_llm)
+                if isinstance(result, dict) and result.get("ai_source") == "fallback" and llm_diag:
+                    result["ai_warning"] = llm_diag[-1]
+                self.reply(200, result)
+                return
+            if self.path == "/v1/challenge/forms":
+                if not self.authorized():
+                    return
+                body = self.body()
+                description = body.get("description")
+                if not isinstance(description, str) or not 1 <= len(description.strip()) <= 1000:
+                    raise ServiceError("请输入 1 至 1000 字的闯关角色描述。")
+                settings = configuration()
+                combat_planner_config(settings)
+                if not drawing_configured(settings):
+                    self.reply(503, {"error": "魔女电话需要房主先配置角色绘图服务。"})
+                    return
+                ack = enqueue_challenge(description.strip(), settings)
+                if ack is None:
+                    self.reply(429, {"error": "魔女正在处理另一通电话，请稍等。"})
+                    return
+                self.reply(202, ack)
                 return
             workshop_web = self.path == "/api/workshop/runs"
             workshop_game = self.path == "/v1/workshop/forms"
@@ -1432,22 +2252,22 @@ class Handler(BaseHTTPRequestHandler):
                         raise ServiceError("这条工坊记录没有可复用的 30 帧角色底图。")
                 settings = configuration()
                 if mode == "workshop_demo":
-                    settings["model"] = ARK_MODEL
+                    settings = _demo_settings(settings)
                 else:
-                    combat_planner_config(settings)
-                    libtv = settings["model"] == libtv_drawing.MODEL_ID
+                    if not gen_coordinator.can_workshop_fast_path(workshop_form.normalize_workshop_spec(raw_spec, description)):
+                        combat_planner_config(settings)
+                    libtv = resolved_roles(settings)["drawing"]["protocol"] == "libtv"
                     if not drawing_configured(settings):
                         message = "请先在测试台连接 LibTV 账号。" if libtv else "请打开本机服务设置配置图像 API Key。"
                         self.reply(503, {"error": message})
                         return
                     if not libtv:
                         drawing_endpoint(settings)
-                job_id, spec = enqueue_workshop(raw_spec, description, settings, mode, checkpoint)
-                if job_id is None:
-                    self.reply(429, {"error": "当前已有角色正在生成中，请稍候或在记录中查看进度。"})
+                ack, spec = enqueue_workshop(raw_spec, description, settings, mode, checkpoint)
+                if ack is None:
+                    self.reply(429, {"error": "生成队列已满，请稍后再试。"})
                     return
-                self.reply(202, {"job_id": job_id, "status": "running", "route": spec["route"],
-                                 "route_label": spec["route_label"]})
+                self.reply(202, {**ack, "route": spec["route"], "route_label": spec["route_label"]})
                 return
             workbench = self.path == "/api/combat/runs"
             if workbench:
@@ -1455,10 +2275,41 @@ class Handler(BaseHTTPRequestHandler):
                     return
             elif not self.authorized():
                 return
-            if not workbench and self.path != "/v1/forms":
+            action = re.fullmatch(r"/v1/td/jobs/([a-f0-9]{32})/(degrade|resume|cancel)", self.path)
+            if action:
+                body = self.body() if self.headers.get("Content-Length", "0") != "0" else {}
+                self.reply(*td_job_action(*action.groups(), body))
+                return
+            td = self.path == "/v1/td/cards"
+            if not workbench and not td and self.path != "/v1/forms":
                 self.reply(404, {"error": "接口不存在。"})
                 return
             body = self.body()
+            if td:
+                description = body.get("description")
+                if not isinstance(description, str) or not 1 <= len(description.strip()) <= 1000:
+                    raise ServiceError("卡牌描述需要是 1 至 1000 字。")
+                demo = body.get("demo", False)
+                if type(demo) is not bool:
+                    raise ServiceError("demo 需要布尔值。")
+                rules = td_card_form.room_rules_for_td(body)
+                settings = configuration()
+                if settings.get("td_fast_single_sheet"):
+                    rules["fast_single_sheet"] = True
+                if not demo:
+                    if not drawing_configured(settings):
+                        self.reply(503, {"error": "请打开本机服务设置配置绘图服务。"})
+                        return
+                    combat_planner_config(settings)
+                    if resolved_roles(settings)["drawing"]["protocol"] != "libtv":
+                        drawing_endpoint(settings)
+                context = {k: body[k] for k in ("room_match_id", "owner_slot") if k in body}
+                ack = enqueue_td_request(body.get("request_id"), description.strip(), settings, rules, demo, context)
+                if ack is None:
+                    self.reply(429, {"error": "生成队列已满，请稍后再试。"})
+                else:
+                    self.reply(202, ack)
+                return
             mode = body.get("mode", "lab") if workbench else "game"
             if not workbench and body.get("room_workshop") is True:
                 mode = "room_workshop"
@@ -1475,10 +2326,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ServiceError("形态描述需要是 1 至 1000 字。")
             settings = configuration()
             if mode == "demo":
-                settings["model"] = ARK_MODEL
+                settings = _demo_settings(settings)
             else:
                 combat_planner_config(settings)
-                libtv = settings["model"] == libtv_drawing.MODEL_ID
+                libtv = resolved_roles(settings)["drawing"]["protocol"] == "libtv"
                 if not drawing_configured(settings):
                     message = "请先在测试台连接 LibTV 账号。" if libtv else "请打开本机服务设置配置图像 API Key。"
                     self.reply(503, {"error": message})
@@ -1489,13 +2340,14 @@ class Handler(BaseHTTPRequestHandler):
                 "skill_point_limit": body.get("skill_point_limit", 200),
                 "free_mode": bool(body.get("free_mode", False)),
                 "balance_tuning": body.get("balance_tuning", ""),
+                "puzzle_modules": body.get("puzzle_modules") is True,
             }
-            job_id = enqueue_combat(description.strip(), settings, mode, checkpoint, room_rules=room_rules)
-            if job_id is None:
-                self.reply(429, {"error": "已有一个形态正在生成。可在测试记录中查看进度。"})
+            ack = enqueue_combat(description.strip(), settings, mode, checkpoint, room_rules=room_rules)
+            if ack is None:
+                self.reply(429, {"error": "生成队列已满，请稍后再试。"})
                 return
-            self.reply(202, {"job_id": job_id, "status": "running"})
-        except ServiceError as error:
+            self.reply(202, ack)
+        except (ServiceError, ArtError) as error:
             self.reply(400, {"error": str(error)})
 
 
@@ -1520,6 +2372,20 @@ def main():
         if error.errno == errno.EADDRINUSE or getattr(error, "winerror", None) in (10013, 10048):
             raise SystemExit(f"无法监听端口 {port}。请关闭已经使用该端口的 AI 服务，再重新启动。") from None
         raise
+    if os.getenv("AI_SERVICE_PARENT_STDIN") == "1":
+        # Only a launcher-owned process has this private pipe. EOF also covers a crashed game.
+        def watch_owner():
+            import sys
+            sys.stdin.buffer.read()
+            with LOCK:
+                for job in JOBS.values():
+                    if job.get("cancel_event"):
+                        job["cancel_event"].set()
+            server.shutdown()
+            # An upstream HTTP call can outlive normal executor shutdown.
+            time.sleep(2)
+            os._exit(0)
+        threading.Thread(target=watch_owner, daemon=True).start()
     with server:
         print(f"AI Forms service v{PIPELINE_VERSION} started. Open http://127.0.0.1:{port}", flush=True)
         print("Keep this window open while generating forms. Ctrl+C stops the service.", flush=True)

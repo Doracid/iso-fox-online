@@ -40,8 +40,9 @@ internal sealed class TransformationSparks : IDisposable
         }
     }
 
-    public void Show(double now)
+    public void Show(double now, float elevation = 0f)
     {
+        root.localPosition = root.parent.InverseTransformVector(Vector3.back * elevation);
         if (!root.gameObject.activeSelf)
             root.gameObject.SetActive(true);
         if (camera != null)

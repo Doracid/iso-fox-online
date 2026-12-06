@@ -232,16 +232,15 @@ def validate_plan(plan, tags, original="", split_mode=None):
     return result
 
 
-def check_requested_numbers(profile, original):
-    """Catch common explicit numeric requests instead of trusting prompt compliance alone.
+QUANTITY = r"(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*([万亿]?)"
 
-    Complex total/area/status damage remains the planner's responsibility. Never infer a
-    direct-damage requirement from those phrases.
-    """
-    quantity = r"(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*([万亿]?)"
 
-    def value(match):
-        return float(match[1]) * {"": 1, "万": 10000, "亿": 100000000}[match[2]]
+def quantity_value(match):
+    return float(match[1]) * {"": 1, "万": 10000, "亿": 100000000}[match[2]]
+
+
+def requested_health(original):
+    quantity = QUANTITY
 
     health_patterns = (quantity + r"\s*(?:点)?(?:血量|血|生命值|生命|HP(?![a-z]))",
                        r"(?:最大生命值|最大生命|血量|生命值|health(?![a-z])|HP(?![a-z]))\s*(?:为|是|有|=|：|:)?\s*" + quantity)
@@ -262,19 +261,23 @@ def check_requested_numbers(profile, original):
 
     matches = [match for pattern in health_patterns for match in re.finditer(pattern, original, re.I)
                if character_health(match)]
-    if matches:
-        requested = value(max(matches, key=lambda match: match.end()))
-        if not math.isclose(profile["health"], requested, rel_tol=1e-6):
-            raise ArtError(f"自由房必须保留玩家指定的生命值 {requested:g}，请修正 health。")
+    return quantity_value(max(matches, key=lambda match: match.end())) if matches else None
+
+
+def check_requested_numbers(profile, original):
+    """Check explicit HP and direct damage, excluding shield HP and area/status damage."""
+    requested = requested_health(original)
+    if requested is not None and not math.isclose(profile["health"], requested, rel_tol=1e-6):
+        raise ArtError(f"自由房必须保留玩家指定的生命值 {requested:g}，请修正 health。")
 
     for part in re.split(r"(?=左键|右键)", original):
         key = "melee" if part.startswith("左键") else "ranged" if part.startswith("右键") else None
         if key is None or re.search(r"总伤|每跳|附加|额外|毒|燃烧|爆炸|震波|区域", part):
             continue
-        match = re.search(r"(?:伤害|damage\b)\s*(?:为|是|=|：|:)?\s*" + quantity, part, re.I)
+        match = re.search(r"(?:伤害|damage\b)\s*(?:为|是|=|：|:)?\s*" + QUANTITY, part, re.I)
         if match and (not profile[key]["enabled"]
-                      or not math.isclose(profile[key]["damage"], value(match), rel_tol=1e-6)):
-            raise ArtError(f"自由房必须保留玩家指定的{part[:2]}伤害 {value(match):g}。")
+                      or not math.isclose(profile[key]["damage"], quantity_value(match), rel_tol=1e-6)):
+            raise ArtError(f"自由房必须保留玩家指定的{part[:2]}伤害 {quantity_value(match):g}。")
 
 
 def plan_prompt(tags, split_mode="available"):

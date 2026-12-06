@@ -182,7 +182,7 @@ public sealed partial class FormWorkshop : MonoBehaviour
         if (root == null || !player.IsSpawned)
             return;
         UpdateSkillBars();
-        bool formsLocked = player.FormsLocked;
+        bool formsLocked = player.FormsLocked || player.IsInChallenge;
         shortcuts.gameObject.SetActive(!player.InMatchArena);
         if (generationErrorUntil != 0d && Time.unscaledTimeAsDouble >= generationErrorUntil)
             generationErrorUntil = 0d;

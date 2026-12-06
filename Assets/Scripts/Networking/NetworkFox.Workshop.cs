@@ -12,7 +12,7 @@ public sealed partial class NetworkFox
     private readonly uint[] workshopChargeFx = new uint[2];
     private bool CanStartButtonCharge(int button)
     {
-        if (!MayFight) return false;
+        if (!MayFight || IsInChallenge) return false;
         if (GetSkillCooldown(button == 1).Progress(ArenaTime) < 1f) return false;
         if (IsServer)
         {
@@ -67,6 +67,14 @@ public sealed partial class NetworkFox
         for (int button = 0; button < workshopChargeFx.Length; button++) StopWorkshopCharge(button);
     }
 
+    internal void InterruptWorkshopCast()
+    {
+        ClearWorkshopPress();
+        chargeStartedAt = 0d;
+        parryUntil = 0d;
+        if (IsAiPlayer) CancelAiWorkshopCast();
+    }
+
     private void StopWorkshopCharge(int button)
     {
         if (workshopChargeFx[button] != 0) FormWorld?.CancelVisual(workshopChargeFx[button]);
@@ -114,6 +122,7 @@ public sealed partial class NetworkFox
         }
         if (phase == 2 || EquippedCombat?.WorkshopSkills is not FormAttack[] skills
             || id != formId.Value || !MayFight || FormWorld == null
+            || FormWorld.CastBlocked(CombatId)
             || !((aim - TrialPosition).sqrMagnitude < 100000f)) return;
 
         double now = Time.unscaledTimeAsDouble;
@@ -159,6 +168,7 @@ public sealed partial class NetworkFox
             FormWorld.Flash(this, selected, false, FormVisual.delayed, DelayedPoint(selected, aim, direction),
                 selected.shape == "circle" ? selected.reach : .38f, selected.windup * timing);
         float charge = selected.ActionVisual == FormVisual.charge ? selected.ChargePower((float)(now - pressed)) : 1f;
+        MatchArena.Active?.NotifyHeroCastInRaid(this);
         StartCoroutine(ReleaseModernAttack(selected, selected.flight != null, aim, direction, facing, now, charge, timing, slot));
     }
 

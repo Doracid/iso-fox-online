@@ -8,16 +8,20 @@ Independent from the legacy "Ask the Witch" (combat_form.py) pipeline:
   fully compatible with WorkshopAtlas.Make(draft, art) and standalone FormAtlas loading.
 """
 import base64
-from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import re
+import threading
 from PIL import Image
 
 import combat_form
 import combat_trace
+import chat_form
 import drawn_animation
 import fox_sheet
+import gen_coordinator
+import gen_scheduler
+import gen_workers
 from drawn_animation import ArtError
 
 WORKSHOP_PIPELINE_VERSION = 1
@@ -726,7 +730,7 @@ def build_attack_prompt(slot_kind, spec, plan):
         return (
             f"请严格参照参考图中角色「{spec['name']}」的画风、比例、配色与细节（{plan['basePrompt']}），"
             f"绘制一张 5 行 × 6 列整齐网格的 2.5D 像素近战攻击精灵图集（纯白背景，无文字，无网格线，角色不越出各自格子）。\n"
-            f"5 行朝向自上而下严格对应参考图的 5 个方向：第1行向下、第2行右下、第3行向右、第4行右上、第5行向上。\n"
+            f"{fox_sheet.FACING_CONTRACT}\n"
             f"每行前 5 列（第1-5列）为「{art['title']}」的连续 5 帧角色动作：{art['motion']}。{action_guide}\n"
             f"每行第 6 列只画该方向的独立近战攻击特效（绝对不要画角色身体，只留纯特效本体）：{art['effect']}。\n"
             f"{shape_guide}\n"
@@ -754,7 +758,7 @@ def build_attack_prompt(slot_kind, spec, plan):
     return (
         f"请严格参照参考图中角色「{spec['name']}」的画风、比例、配色与细节（{plan['basePrompt']}），"
         f"绘制一张 5 行 × 6 列整齐网格的 2.5D 像素远程技能精灵图集（纯白背景，无文字，无网格线，角色不越出各自格子）。\n"
-        f"5 行朝向自上而下严格对应参考图的 5 个方向：第1行向下、第2行右下、第3行向右、第4行右上、第5行向上。\n"
+        f"{fox_sheet.FACING_CONTRACT}\n"
         f"每行前 5 列（第1-5列）为「{art['title']}」的连续 5 帧施法/射击动作：{art['motion']}。{burst_guide}\n"
         f"每行第 6 列只画该方向的独立弹体/技能特效（绝对不要画角色身体，只留纯弹体或法阵核心）：{art['effect']}。\n"
         f"{flight_guide}\n"
@@ -794,7 +798,10 @@ def demo_director_answer(spec):
     return json.dumps(plan, ensure_ascii=False, indent=2)
 
 
-def _locate_slot_anchors(slot_kind, atlas_png, sheet_bytes, skill_art, spec, ask, trace, demo):
+def _locate_slot_anchors(slot_kind, atlas_png, sheet_bytes, skill_art, spec, ask, trace, demo, *,
+                         fast_local_anchors=False, worker=None, cancel_event=None, progress=None):
+    gen_workers.check_cancelled(cancel_event)
+    trace = gen_workers.WorkerTrace(trace, worker, cancel_event)
     is_melee = slot_kind == "melee"
     label = "AI 定位近战释放点" if is_melee else "AI 定位远程释放点"
     event_frame = 2  # 0-based index 2 == column 3 (peak strike/release frame)
@@ -811,6 +818,8 @@ def _locate_slot_anchors(slot_kind, atlas_png, sheet_bytes, skill_art, spec, ask
         with trace.step("核对近战落地帧与地面中心") as stage:
             try:
                 stage["groundImpact"] = combat_form.ground_review(atlas_png, sheet_bytes, stub)
+            except gen_scheduler.JobCancelledError:
+                raise
             except Exception:
                 pass
             stage["result"] = {
@@ -822,17 +831,23 @@ def _locate_slot_anchors(slot_kind, atlas_png, sheet_bytes, skill_art, spec, ask
         return event_frame, anchors
 
     if demo:
-        anchors = [{"x": 0.5, "y": 0.58}, {"x": 0.64, "y": 0.56}, {"x": 0.72, "y": 0.48},
-                   {"x": 0.64, "y": 0.40}, {"x": 0.5, "y": 0.36}]
+        anchors = [{"x": 0.5, "y": 0.38}, {"x": 0.64, "y": 0.42}, {"x": 0.72, "y": 0.48},
+                   {"x": 0.64, "y": 0.56}, {"x": 0.5, "y": 0.62}]
         with trace.step(f"{label}（离线演示）") as stage:
+            stage["result"] = {"eventFrame": event_frame, "anchors": anchors}
+        return event_frame, anchors
+
+    if fast_local_anchors:
+        with trace.step(f"{label}（极速本地轮廓）") as stage:
+            anchors = chat_form._fallback_anchors(sheet_bytes, event_frame, melee=is_melee)
             stage["result"] = {"eventFrame": event_frame, "anchors": anchors}
         return event_frame, anchors
 
     strip = combat_form.release_reference(sheet_bytes, event_frame)
     system = (
-        "你是 2.5D 精灵动画技术美术。给你一张 1 行 5 格的透明图，从左到右分别是角色向下、右下、向右、右上、向上 5 个朝向的攻击释放峰值帧。"
-        "请指出每个朝向中攻击/弹体从武器或身体发出的归一化坐标 x, y（0.0 到 1.0，左上角为 0,0，右下角为 1,1）。"
-        "只输出合法 JSON：{\"anchors\": [{\"x\": 0.5, \"y\": 0.6}, ...]}（严格 5 个点）。"
+        "你是 2.5D 精灵动画技术美术。给你一张 1 列 5 行的透明图，从上到下分别是角色向下、右下、向右、右上、向上 5 个朝向的攻击释放峰值帧。"
+        "请指出每个朝向中攻击/弹体从武器或身体发出的归一化坐标 x, y（0.0 到 1.0，左下角为 0,0，右上角为 1,1）。"
+        "只输出合法 JSON：{\"anchors\": [{\"x\": 0.5, \"y\": 0.48}, ...]}（严格 5 个点）。"
     )
     user = (
         f"技能：{skill_art['title']}\n"
@@ -840,23 +855,29 @@ def _locate_slot_anchors(slot_kind, atlas_png, sheet_bytes, skill_art, spec, ask
         f"动作描述：{skill_art['motion']}\n"
         "请给出这 5 个朝向帧的精确释放点坐标 JSON。"
     )
-    raw = ask(system, user, label, strip)
-    with trace.step(f"{label} · 校验") as stage:
-        try:
+    try:
+        raw = gen_workers.bind_worker(ask, worker, cancel_event, progress=progress)(system, user, label, strip)
+        with trace.step(f"{label} · 校验") as stage:
             parsed = _extract_json(raw)
             if is_melee:
                 anchors = combat_form.resolve_melee_anchors(parsed, sheet_bytes, event_frame)
             else:
                 anchors = combat_form.checked_anchors(parsed)
-        except Exception:
-            anchors = [{"x": 0.5, "y": 0.60}, {"x": 0.64, "y": 0.56}, {"x": 0.70, "y": 0.48},
-                       {"x": 0.64, "y": 0.40}, {"x": 0.5, "y": 0.36}]
-            stage["warning"] = "AI 返回坐标格式不完整，已回退至标准 5 向释放点。"
-        stage["result"] = {"eventFrame": event_frame, "anchors": anchors}
+            stage["result"] = {"eventFrame": event_frame, "anchors": anchors}
+    except gen_scheduler.JobCancelledError:
+        raise
+    except Exception:
+        with trace.step(f"{label}（本地轮廓回退）") as stage:
+            anchors = chat_form._fallback_anchors(sheet_bytes, event_frame, melee=is_melee)
+            stage["result"] = {"eventFrame": event_frame, "anchors": anchors}
     return event_frame, anchors
 
 
-def _generate_slot_sheet(slot_kind, spec, plan, atlas_png, action_reference, ask, draw, progress, trace, demo):
+def _generate_slot_sheet(slot_kind, spec, plan, atlas_png, action_reference, ask, draw, progress, trace, demo, *,
+                         fast_local_anchors=False, worker=None, cancel_event=None):
+    gen_workers.check_cancelled(cancel_event)
+    worker_trace = gen_workers.WorkerTrace(trace, worker, cancel_event)
+    draw = gen_workers.bind_worker(draw, worker, cancel_event)
     is_melee = slot_kind == "melee"
     cn_name = "近战" if is_melee else "远程"
     skill_art = plan["meleeArt"] if is_melee else plan["rangedArt"]
@@ -864,7 +885,7 @@ def _generate_slot_sheet(slot_kind, spec, plan, atlas_png, action_reference, ask
 
     if demo:
         sheet_png = combat_trace.demo_sheet("melee" if is_melee else "ranged")
-        with trace.step(f"绘制{cn_name}动作图集（离线演示）",
+        with worker_trace.step(f"绘制{cn_name}动作图集（离线演示）",
                         messages=[{"role": "user", "content": prompt}]) as stage:
             trace.image(stage, f"演示{cn_name}动作图集", sheet_png)
             stage["preview"] = slot_kind
@@ -872,9 +893,10 @@ def _generate_slot_sheet(slot_kind, spec, plan, atlas_png, action_reference, ask
         cells, missing = None, {}
         attempt_prompt = prompt
         for attempt in range(2):
+            gen_workers.check_cancelled(cancel_event)
             raw_sheet = draw(attempt_prompt, action_reference, slot_kind, f"绘制{cn_name}动作与特效")
             try:
-                with trace.step(f"切图并校验{cn_name}动作图集") as stage:
+                with worker_trace.step(f"切图并校验{cn_name}动作图集") as stage:
                     cells, missing = fox_sheet.slice_sheet(raw_sheet, fit_canvas=True, attack=True, recover_effects=True)
                     if missing:
                         stage["result"] = {"保留": "已通过的动作帧和特效", "待补绘": list(missing.values())}
@@ -892,16 +914,18 @@ def _generate_slot_sheet(slot_kind, spec, plan, atlas_png, action_reference, ask
                 combat_form.effect_repair_prompt(repair_stub, slot_kind, missing, columns, rows),
                 eff_ref, slot_kind, f"补绘{cn_name}特效", reference_label="待补绘的特效占位图"
             )
-            with trace.step(f"合并补绘的{cn_name}特效"):
+            with worker_trace.step(f"合并补绘的{cn_name}特效"):
                 fox_sheet.fill_effect_cells(cells, missing, repair_raw, columns, rows)
-        with trace.step(f"打包{cn_name}五向动作图集") as stage:
+        with worker_trace.step(f"打包{cn_name}五向动作图集") as stage:
             sheet_png = fox_sheet.pack_sheet(cells)
             if len(sheet_png) > 128 * 1024:
                 raise WorkshopError(f"{cn_name}动作图集超过 128 KB 联机传输上限。")
             trace.image(stage, f"成品{cn_name}五向动作与特效", sheet_png)
             stage["preview"] = slot_kind
 
-    event_frame, anchors = _locate_slot_anchors(slot_kind, atlas_png, sheet_png, skill_art, spec, ask, trace, demo)
+    event_frame, anchors = _locate_slot_anchors(slot_kind, atlas_png, sheet_png, skill_art, spec, ask, trace, demo,
+                                                fast_local_anchors=fast_local_anchors, worker=worker,
+                                                cancel_event=cancel_event, progress=progress)
     return {
         "sheet_png": sheet_png,
         "eventFrame": event_frame,
@@ -993,9 +1017,14 @@ def _build_fcmb_payload(spec, plan, melee_result, ranged_result):
     }
 
 
-def generate(raw_spec, description, ask, draw, base, progress, trace, error_type, *, demo=False):
+def generate(raw_spec, description, ask, draw, base, progress, trace, error_type, *, demo=False,
+             settings=None, cancel_event=None, use_coordinator=True):
     """Execute the dedicated Workshop art-generation pipeline and return final PNG bytes."""
     spec = normalize_workshop_spec(raw_spec, description)
+    cancel_event = cancel_event if cancel_event is not None else threading.Event()
+    gen_workers.check_cancelled(cancel_event)
+    workers = gen_workers.ProgressAggregator(progress)
+    fast_local = bool((settings or {}).get("fast_local_anchors", False))
     trace.record["workshop_spec"] = spec
     trace.record["route"] = spec["route"]
     trace.record["route_label"] = spec["route_label"]
@@ -1015,42 +1044,62 @@ def generate(raw_spec, description, ask, draw, base, progress, trace, error_type
             "主远程槽": spec["primary_ranged"],
         }
 
-    # Step 2: Single AI Art Director call
-    progress("AI 美术总监正在拆解外观与动作分镜…")
-    system, user = director_prompt(spec)
-    if demo:
-        raw_plan = demo_director_answer(spec)
-        with trace.step("AI 美术总监 · 视觉与动作分镜（离线演示）",
-                        messages=[{"role": "system", "content": system}, {"role": "user", "content": user}]) as stage:
-            stage["raw"] = raw_plan
-    else:
-        raw_plan = ask(system, user, "AI 美术总监 · 视觉与动作分镜", None)
+    manifest = None
+    if use_coordinator:
+        progress("正在协调工坊外观与分镜…")
+        manifest = gen_coordinator.coordinate_workshop(spec, ask, trace, demo=demo, settings=settings,
+                                                       cancel_event=cancel_event)
+    trace.record["coordinator_source"] = manifest["source"] if manifest else ("fallback" if use_coordinator else "disabled")
+    trace.save()
 
-    with trace.step("校验美术总监分镜") as stage:
-        try:
-            plan = validate_director_plan(raw_plan, spec)
-        except WorkshopError as error:
-            raise error_type(str(error)) from error
-        stage["result"] = plan
+    def action_director(report):
+        if manifest is None:
+            system, user = director_prompt(spec)
+            label = "AI 美术总监 · 视觉与动作分镜"
+        else:
+            system, user = gen_coordinator.workshop_action_director_prompt(spec, manifest)
+            label = "工坊动作分镜子 Agent"
+        if demo:
+            raw = demo_director_answer(spec)
+            with trace.step(label + "（离线演示）", worker="action_director",
+                            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}]) as stage:
+                stage["raw"] = raw
+        else:
+            raw = gen_workers.bind_worker(ask, "action_director", cancel_event, progress=report)(system, user, label, None)
+        with trace.step("校验美术总监分镜", worker="action_director") as stage:
+            try:
+                result = (gen_coordinator.assemble_workshop_plan(manifest, raw, spec) if manifest is not None
+                          else validate_director_plan(raw, spec))
+            except WorkshopError as error:
+                raise error_type(str(error)) from error
+            stage["result"] = result
+            return result
 
-    # Step 3: Base 30-frame idle/walk atlas (or reused checkpoint)
-    progress("正在绘制角色 30 帧待机与移动底图…")
-    base_description = build_base_sheet_description(spec, plan)
-    subject_hint = {
-        "name": plan["subject"]["name"],
-        "kind": plan["subject"]["category"],
-        "appearance": plan["basePrompt"],
-        "standalone": False,
-    }
-    if demo:
-        atlas_png = combat_trace.demo_sheet()
-        reference = atlas_png
-        with trace.step("生成 30 帧角色底图（离线演示）",
-                        messages=[{"role": "user", "content": base_description}]) as stage:
-            trace.image(stage, "演示 30 帧角色图集", atlas_png)
+    def base_art(report, prompt, subject):
+        with trace.step("生成 30 帧角色底图", worker="base_art",
+                        messages=[{"role": "user", "content": prompt}]) as stage:
+            if not demo:
+                return gen_workers.bind_worker(base, "base_art", cancel_event, progress=report)(
+                    prompt, subject, local_review=spec["appearance_only"] and manifest is not None)
+            atlas = combat_trace.demo_sheet()
+            trace.image(stage, "演示 30 帧角色图集", atlas)
             stage["preview"] = "movement"
+            return atlas, atlas
+
+    director_task = workers.task("action_director", "工坊动作分镜", action_director)
+    if manifest is None:
+        plan = director_task()
+        gen_workers.check_cancelled(cancel_event)
+        subject = {"name": plan["subject"]["name"], "kind": plan["subject"]["category"],
+                   "appearance": plan["basePrompt"], "standalone": False}
+        atlas_png, reference = workers.task("base_art", "30 帧底图", base_art, build_base_sheet_description(spec, plan), subject)()
     else:
-        atlas_png, reference = base(base_description, subject_hint)
+        tasks = {"base_art": workers.task("base_art", "30 帧底图", base_art, manifest["base_prompt"], manifest["subject"])}
+        if not spec["appearance_only"]:
+            tasks["action_director"] = director_task
+        wave = gen_workers.run_parallel_wave(tasks, cancel_event=cancel_event)
+        atlas_png, reference = wave["base_art"]
+        plan = wave["action_director"] if "action_director" in wave else gen_coordinator.assemble_workshop_plan(manifest, None, spec)
 
     action_reference = (
         fox_sheet.attack_reference(reference)
@@ -1058,27 +1107,18 @@ def generate(raw_spec, description, ask, draw, base, progress, trace, error_type
         else reference
     )
 
-    # Step 4: Slot-aware & parallel attack generation
-    melee_result = None
-    ranged_result = None
-    if spec["needs_melee"] and spec["needs_ranged"]:
-        progress("正在并行绘制近战与远程动作图集…")
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            f_melee = pool.submit(_generate_slot_sheet, "melee", spec, plan, atlas_png, action_reference, ask, draw, progress, trace, demo)
-            f_ranged = pool.submit(_generate_slot_sheet, "ranged", spec, plan, atlas_png, action_reference, ask, draw, progress, trace, demo)
-            melee_result = f_melee.result()
-            ranged_result = f_ranged.result()
-    elif spec["needs_melee"]:
-        progress("正在绘制近战动作图集（已跳过远程）…")
-        melee_result = _generate_slot_sheet("melee", spec, plan, atlas_png, action_reference, ask, draw, progress, trace, demo)
-    elif spec["needs_ranged"]:
-        progress("正在绘制远程动作图集（已跳过近战）…")
-        ranged_result = _generate_slot_sheet("ranged", spec, plan, atlas_png, action_reference, ask, draw, progress, trace, demo)
-    else:
-        progress("纯外观路线：跳过攻击图，正在封装角色图集…")
+    def slot_art(report, slot):
+        return _generate_slot_sheet(slot, spec, plan, atlas_png, action_reference, ask, draw, report, trace, demo,
+                                    fast_local_anchors=fast_local, worker=slot + "_art", cancel_event=cancel_event)
+
+    tasks = {slot + "_art": workers.task(slot + "_art", label, slot_art, slot)
+             for slot, label in (("melee", "近战动作"), ("ranged", "远程动作")) if spec["needs_" + slot]}
+    art = gen_workers.run_parallel_wave(tasks, cancel_event=cancel_event)
+    melee_result, ranged_result = art.get("melee_art"), art.get("ranged_art")
 
     # Step 5: Pack Unity-compatible PNG with fcMb chunk
     progress("正在封装工坊角色 PNG 图集…")
+    gen_workers.check_cancelled(cancel_event)
     payload = _build_fcmb_payload(spec, plan, melee_result, ranged_result)
     try:
         final_png = combat_form.embed(atlas_png, payload)

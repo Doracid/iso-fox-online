@@ -27,6 +27,30 @@ internal sealed partial class MarketCounter
         backing.anchorMin=backing.anchorMax=new Vector2(.5f,0);backing.anchoredPosition=new Vector2(-140,108);
         hint=Label(backing,"",0,0,280,36,18,Paper,TextAnchor.MiddleCenter); backing.gameObject.SetActive(false);
     }
+    readonly ValleyMarket.ShiftClock shiftClock = new();
+    string lastPayment;
+    double receiptUntil;
+    internal void Work(Vector2 feet, bool available, bool start, double now)
+    {
+        ValleyMarket.Worksite site = null;
+        if (available)
+            foreach (var candidate in ValleyMarket.Worksites)
+                if (candidate.Nearby(feet)) { site = candidate; break; }
+        int pay = shiftClock.Step(site, start, now);
+        if (site == null) return; // Hint() already restored the shop prompt this frame.
+        if (pay > 0)
+        {
+            int earned = Math.Min(pay, int.MaxValue - purse.coins);
+            purse.coins += earned;
+            purse.Save();
+            lastPayment = $"工钱 +{earned} 铜　荷包 {purse.coins} 铜";
+            receiptUntil = now + 2.5d;
+        }
+        hint.transform.parent.gameObject.SetActive(true);
+        hint.text = shiftClock.Active != null ? $"{site.Name} · 还需 {Math.Ceiling(shiftClock.Due - now)} 秒　离开中止"
+            : now < receiptUntil ? lastPayment : $"F  {site.Name}开工 · {site.Seconds} 秒 / {site.Pay} 铜";
+    }
+
     static string RoomName(int kind)=>kind==5?"教堂":kind==6?"图书馆":ValleyMarket.Shops[kind].Name;
     internal void Hint(int kind) { hint.transform.parent.gameObject.SetActive(kind!=0 && !Open); if(kind!=0) hint.text="Enter  进入"+RoomName(kind); }
     internal void Show(int kind,double roomTime)

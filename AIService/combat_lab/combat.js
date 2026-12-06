@@ -1,7 +1,16 @@
 const $ = id => document.getElementById(id);
-const labels = { running: "进行中", ready: "完成", failed: "失败" };
+const labels = { queued: "排队中", running: "进行中", ready: "完成", failed: "失败" };
 const modes = { demo: "离线演示", lab: "网页 · 真实模型", game: "游戏 · 真实模型", live: "3.1 · 真实模型测试" };
 const roles = { system: "系统提示词", user: "用户提示词" };
+const workerLabels = {
+  coordinator: "协调模型",
+  base_art: "30帧底图",
+  blueprint: "技能蓝图",
+  melee_art: "近战动作",
+  ranged_art: "远程动作",
+  main: "主流程",
+};
+const workerOrder = ["coordinator", "base_art", "blueprint", "melee_art", "ranged_art", "main"];
 const facingNames = ["向下", "右下", "向右", "右上", "向上", "左上", "向左", "左下"];
 let options;
 let current;
@@ -347,35 +356,135 @@ function combatAcceptance(report) {
   return panel;
 }
 
+function safeNum(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+function packLaneIntervals(entries, scale) {
+  const rowEnds = [];
+  return entries.map(entry => {
+    const start = entry.start;
+    const end = start + Math.max(entry.dur, scale * 0.025);
+    let row = rowEnds.findIndex(lastEnd => lastEnd <= start + 1e-6);
+    if (row === -1) {
+      row = rowEnds.length;
+      rowEnds.push(end);
+    } else {
+      rowEnds[row] = end;
+    }
+    return { ...entry, row };
+  });
+}
+
+function renderParallelTimeline(run, stage) {
+  const host = $("parallel-timeline");
+  if (!host) return;
+  const steps = run.steps || [];
+  const hasParallelData = steps.some(s => s.worker || (typeof s.started_offset === "number" && Number.isFinite(s.started_offset)));
+  host.hidden = !steps.length || !hasParallelData;
+  if (host.hidden) {
+    host.replaceChildren();
+    return;
+  }
+
+  let wallMax = 0;
+  let sumElapsed = 0;
+  const grouped = new Map();
+  steps.forEach((item, arrIdx) => {
+    const start = safeNum(item.started_offset);
+    const dur = safeNum(item.elapsed);
+    wallMax = Math.max(wallMax, start + dur);
+    sumElapsed += dur;
+    const key = item.worker || "main";
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push({ item, arrIdx, start, dur });
+  });
+  const scale = Math.max(wallMax, 0.05);
+  const head = element("div", "worker-lanes-head");
+  const title = element("strong", "", "并行子 Agent 时间线");
+  const summaryText = wallMax > 0
+    ? `总耗时 ${wallMax.toFixed(2)}s（各路累计 ${sumElapsed.toFixed(2)}s）`
+    : `共 ${steps.length} 步`;
+  head.append(title, element("span", "", summaryText));
+
+  const keys = [...grouped.keys()].sort((a, b) => {
+    const ia = workerOrder.indexOf(a);
+    const ib = workerOrder.indexOf(b);
+    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+  });
+
+  const rows = keys.map(key => {
+    const row = element("div", "lane-row");
+    row.append(element("span", "lane-name", workerLabels[key] || key));
+    const track = element("div", "lane-track");
+    const packed = packLaneIntervals(grouped.get(key), scale);
+    const rowCount = packed.reduce((m, e) => Math.max(m, e.row + 1), 1);
+    track.style.height = `${rowCount * 22}px`;
+    for (const { item, arrIdx, start, dur, row: subRow } of packed) {
+      const bar = element("button", "lane-bar", item.title);
+      bar.type = "button";
+      bar.dataset.worker = key;
+      bar.dataset.status = item.status;
+      if (item === stage) bar.setAttribute("aria-current", "step");
+      const rawWidth = ((dur || scale * 0.03) / scale) * 100;
+      const widthPct = Math.max(2.5, Math.min(100, rawWidth));
+      const leftPct = Math.max(0, Math.min(100 - widthPct, (start / scale) * 100));
+      bar.style.top = `${2 + subRow * 22}px`;
+      bar.style.left = `${leftPct.toFixed(2)}%`;
+      bar.style.width = `${widthPct.toFixed(2)}%`;
+      bar.title = `${workerLabels[key] || key} · ${item.title}（+${start.toFixed(2)}s, ${dur.toFixed(2)}s）`;
+      bar.addEventListener("click", () => {
+        selectedStep = arrIdx;
+        renderRun(current);
+      });
+      track.append(bar);
+    }
+    row.append(track);
+    return row;
+  });
+  host.replaceChildren(head, ...rows);
+}
+
 function renderRun(run) {
   current = run;
   $("run-title").textContent = run.description;
-  $("run-meta").textContent = `${modes[run.mode]} · ${labels[run.status]} · ${dateTime(run.created)}`;
+  $("run-meta").textContent = `${modes[run.mode] || run.mode} · ${labels[run.status] || run.status} · ${dateTime(run.created)}`;
   errorNotice("run-error", run.error);
   $("resume-design").hidden = !run.can_resume_design;
   $("download").hidden = run.status !== "ready" || !run.steps.some(step => step.result?.bytes);
   $("download").href = artifactPath(run, "combat-form.png");
   $("empty-view").hidden = run.steps.length > 0;
   $("trace").hidden = !run.steps.length;
-  if (!run.steps.length) return;
+  if (!run.steps.length) {
+    if ($("parallel-timeline")) {
+      $("parallel-timeline").hidden = true;
+      $("parallel-timeline").replaceChildren();
+    }
+    return;
+  }
 
   const stage = run.steps[selectedStep ?? run.steps.length - 1] || run.steps[0];
-  const fingerprint = JSON.stringify([run.id, run.status, selectedStep, stage, run.steps.map(item => item.status)]);
+  const fingerprint = JSON.stringify([
+    run.id, run.status, selectedStep, stage,
+    run.steps.map(item => [item.index, item.title, item.worker, item.started_offset, item.status, item.elapsed]),
+  ]);
   if (fingerprint === stageShown) return;
   stageShown = fingerprint;
-  $("steps").replaceChildren(...run.steps.map(item => {
+  renderParallelTimeline(run, stage);
+  $("steps").replaceChildren(...run.steps.map((item, arrIdx) => {
     const li = element("li");
     const button = element("button");
     button.type = "button";
     if (item === stage) button.setAttribute("aria-current", "step");
     const own = element("span");
     const revise = item.title === "实战输出验收" && item.status === "ready" && item.result?.["通过"] === false;
-    const status = element("span", "hint step-status", `${revise ? "待修正" : labels[item.status]}${item.elapsed === undefined ? "" : ` · ${item.elapsed} 秒`}`);
+    const workerPrefix = item.worker ? `${workerLabels[item.worker] || item.worker} · ` : "";
+    const status = element("span", "hint step-status", `${workerPrefix}${revise ? "待修正" : (labels[item.status] || item.status)}${item.elapsed === undefined ? "" : ` · ${item.elapsed} 秒`}`);
     status.dataset.status = revise ? "failed" : item.status;
     own.append(element("span", "step-label", item.title), status);
-    button.append(element("span", "step-index", String(item.index + 1).padStart(2, "0")), own);
+    button.append(element("span", "step-index", String(arrIdx + 1).padStart(2, "0")), own);
     button.addEventListener("click", () => {
-      selectedStep = item.index;
+      selectedStep = arrIdx;
       renderRun(current);
       $("steps").querySelector("[aria-current]")?.focus({ preventScroll: true });
     });
@@ -385,7 +494,9 @@ function renderRun(run) {
   const heading = element("header", "detail-heading");
   const name = element("div");
   const from = stage.model ? (run.mode === "demo" ? "演示模型" : "实际调用") + ` · ${stage.model}` : "本地处理";
-  name.append(element("h3", "", stage.title), element("p", "hint", from));
+  const detailMeta = element("p", "hint", from);
+  if (stage.worker) detailMeta.append(element("span", "worker-tag", workerLabels[stage.worker] || stage.worker));
+  name.append(element("h3", "", stage.title), detailMeta);
   heading.append(name);
   if (run.status === "running" && selectedStep != null) {
     const follow = element("button", "quiet", "跟随当前步骤");
@@ -403,10 +514,11 @@ function renderRun(run) {
     disclosure.append(element("summary", "", "请求参数"), codeBlock("参数", stage.options));
     details.push(disclosure);
   }
-  if (stage.images.length) details.push(renderArtifacts(run, stage.images));
-  if (stage.preview && stage.images.length) details.push(preview(run, stage));
-  if (stage.overlay && stage.images.length >= 2) details.push(overlayPreview(run, stage));
-  if (stage.groundImpact && stage.images.length) details.push(groundImpactPreview(run, stage));
+  const stageImages = stage.images || [];
+  if (stageImages.length) details.push(renderArtifacts(run, stageImages));
+  if (stage.preview && stageImages.length) details.push(preview(run, stage));
+  if (stage.overlay && stageImages.length >= 2) details.push(overlayPreview(run, stage));
+  if (stage.groundImpact && stageImages.length) details.push(groundImpactPreview(run, stage));
   if (stage.response !== undefined) details.push(codeBlock("模型原始回复", stage.response));
   if (stage.title === "实战输出验收" && stage.result) details.push(combatAcceptance(stage.result));
   else if (stage.result !== undefined) details.push(codeBlock("处理结果", stage.result));
@@ -457,6 +569,10 @@ async function submit(mode, resumeDesign = null) {
     $("run-title").textContent = "正在准备生成";
     $("run-meta").textContent = modes[mode];
     $("resume-design").hidden = $("download").hidden = $("trace").hidden = true;
+    if ($("parallel-timeline")) {
+      $("parallel-timeline").hidden = true;
+      $("parallel-timeline").replaceChildren();
+    }
     $("empty-view").hidden = false;
     errorNotice("run-error", "");
     await selectRun(result.job_id, true);
@@ -497,6 +613,7 @@ $("refresh").addEventListener("click", refreshWorkbench);
 async function refreshWorkbench() {
   await api("/api/combat/options").then(value => {
     options = value;
+    if ($("coordinator")) $("coordinator").textContent = value.coordinator || value.planner || "待配置";
     $("planner").textContent = value.planner || "待配置";
     $("drawing").textContent = value.drawing || "待配置";
     $("service-status").textContent = value.configured ? "服务已连接" : "待配置模型";

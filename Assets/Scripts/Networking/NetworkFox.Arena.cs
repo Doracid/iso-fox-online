@@ -198,6 +198,17 @@ public sealed partial class NetworkFox
     private readonly NetworkVariable<ArenaRound> arenaRound = new();
     private readonly NetworkVariable<int> roomSkillPointLimit = new(WorkshopBudget.DefaultLimit);
     private readonly NetworkVariable<bool> roomArenaFreeMode = new();
+    private readonly NetworkVariable<ulong> roomBossClientId = new(ulong.MaxValue);
+    private readonly NetworkVariable<byte> roomRaidMaxRounds = new(MatchArena.DefaultRaidMaxRounds);
+    private readonly NetworkVariable<ushort> roomRaidBlessingMask = new(MatchArena.DefaultRaidBlessingMask);
+    private readonly NetworkVariable<ushort> roomRaidPrepTimeout = new(RaidRules.DefaultPrepTimeoutSeconds);
+    private readonly NetworkVariable<bool> roomRaidBossIncarnation = new(true);
+    private readonly NetworkVariable<byte> roomRaidAiPersonality = new();
+    private readonly NetworkVariable<byte> roomRaidAiHeroCount = new();
+    private readonly NetworkVariable<bool> isRaidBoss = new();
+    private readonly NetworkVariable<bool> raidBossIncarnated = new();
+    private readonly NetworkVariable<bool> raidReady = new();
+    private readonly NetworkVariable<bool> raidRewardPicked = new();
     private readonly NetworkVariable<FixedString512Bytes> roomBalanceTuning = new();
     private readonly NetworkVariable<ArenaVitals> arenaVitals = new();
     private readonly NetworkVariable<ArenaMonsterBuffs> arenaMonsterBuffs = new();
@@ -233,19 +244,41 @@ public sealed partial class NetworkFox
     internal void PublishSkillPointLimit(int limit) => roomSkillPointLimit.Value = limit;
     internal bool RoomArenaFreeMode => roomArenaFreeMode.Value;
     internal void PublishArenaFreeMode(bool free) => roomArenaFreeMode.Value = free;
+    internal ulong RoomBossClientId => roomBossClientId.Value;
+    internal void PublishBossClient(ulong clientId) => roomBossClientId.Value = clientId;
+    internal byte RoomRaidMaxRounds => roomRaidMaxRounds.Value;
+    internal void PublishRaidMaxRounds(byte rounds) => roomRaidMaxRounds.Value = rounds;
+    internal ushort RoomRaidBlessingMask => roomRaidBlessingMask.Value;
+    internal void PublishRaidBlessingMask(ushort mask) => roomRaidBlessingMask.Value = mask;
+    internal ushort RoomRaidPrepTimeout => roomRaidPrepTimeout.Value;
+    internal void PublishRaidPrepTimeout(ushort seconds) => roomRaidPrepTimeout.Value = seconds;
+    internal bool RoomRaidBossIncarnation => roomRaidBossIncarnation.Value;
+    internal void PublishRaidBossIncarnation(bool enabled) => roomRaidBossIncarnation.Value = enabled;
+    internal byte RoomRaidAiPersonality => roomRaidAiPersonality.Value;
+    internal void PublishRaidAiPersonality(byte personality) => roomRaidAiPersonality.Value = personality;
+    internal byte RoomRaidAiHeroCount => roomRaidAiHeroCount.Value;
+    internal void PublishRaidAiHeroCount(byte count) => roomRaidAiHeroCount.Value = count;
+    internal bool IsRaidBoss => isRaidBoss.Value;
+    internal bool IsRaidBossIncarnated => isRaidBoss.Value && raidBossIncarnated.Value;
+    internal bool IsRaidReadySynced => raidReady.Value;
+    internal bool IsRaidRewardPickedSynced => raidRewardPicked.Value;
+    internal Vector2 ArenaVelocity => body != null ? body.linearVelocity : Vector2.zero;
+    internal void SetRaidReadyFlag(bool ready) { if (IsServer) raidReady.Value = ready; }
+    internal void SetRaidRewardPickedFlag(bool picked) { if (IsServer) raidRewardPicked.Value = picked; }
+    internal void SetRaidDamageMultiplier(float multiplier) { if (IsServer) arenaDamageMultiplier = Mathf.Clamp(multiplier, 0.5f, 3f); }
     internal string RoomBalanceTuning => roomBalanceTuning.Value.ToString();
     internal void PublishBalanceTuning(string wire) => roomBalanceTuning.Value = new FixedString512Bytes(wire ?? string.Empty);
     internal bool InMatchArena => ArenaTeam != 0;
-    internal bool ArenaAlive => InMatchArena && ArenaHealth > 0f;
-    internal bool ArenaInvulnerable => ArenaTime < invulnerableUntil || DashAttackInvulnerable;
+    internal bool ArenaAlive => InMatchArena && (!isRaidBoss.Value || raidBossIncarnated.Value) && ArenaHealth > 0f;
+    internal bool ArenaInvulnerable => (isRaidBoss.Value && !raidBossIncarnated.Value) || ArenaTime < invulnerableUntil || DashAttackInvulnerable;
     internal bool ArenaFlashing => Time.unscaledTime < arenaFlashUntil;
     internal double ArenaTime => NetworkManager.ServerTime.Time;
     internal DodgeAvailability DodgeStatus => dodgeAvailability.Value;
-    internal int DodgeCount => EquippedCombat?.DodgeCount ?? WorkshopDesign.DefaultDodgeCount;
-    internal float DodgeRecharge => EquippedCombat?.DodgeCooldown ?? WorkshopDesign.DefaultDodgeCooldown;
-    internal bool FormsLocked => IsInTrialZone || InMatchArena;
-    internal string FormLockNotice => InMatchArena ? "对局期间无法切换形态。" : WhiteboxTrialZone.FormsUnavailable;
-    private bool MayFight => !InMatchArena || (ArenaAlive && MatchArena.Active?.Playing == true);
+    internal int DodgeCount => IsInChallenge ? DodgeCapacity : EquippedCombat?.DodgeCount ?? WorkshopDesign.DefaultDodgeCount;
+    internal float DodgeRecharge => IsInChallenge ? WorkshopDesign.DefaultDodgeCooldown : EquippedCombat?.DodgeCooldown ?? WorkshopDesign.DefaultDodgeCooldown;
+    internal bool FormsLocked => IsInTrialZone || IsInSurvivalTrial || InMatchArena || InTdMatch;
+    internal string FormLockNotice => InMatchArena || InTdMatch ? "对局期间无法切换形态。" : WhiteboxTrialZone.FormsUnavailable;
+    private bool MayFight => !InTdMatch && (!InMatchArena || (ArenaAlive && (!isRaidBoss.Value || raidBossIncarnated.Value) && MatchArena.Active?.Playing == true));
 
     private float MonsterBuffStrength(ArenaPickupKind kind)
     {
@@ -328,28 +361,42 @@ public sealed partial class NetworkFox
             MatchArena.Active?.ReceiveRound(arenaRound.Value);
         }
         arenaVitals.OnValueChanged += VitalsChanged;
+        isRaidBoss.OnValueChanged += RaidBossChanged;
+        raidBossIncarnated.OnValueChanged += RaidBossChanged;
         VitalsChanged(default, arenaVitals.Value);
     }
 
     private void CloseMatchArena()
     {
+        RestoreRaidVisuals();
         arenaRound.OnValueChanged -= RoundChanged;
         arenaVitals.OnValueChanged -= VitalsChanged;
+        isRaidBoss.OnValueChanged -= RaidBossChanged;
+        raidBossIncarnated.OnValueChanged -= RaidBossChanged;
         MatchArena.Active?.Leave(this);
     }
 
     private void RoundChanged(ArenaRound previous, ArenaRound next) => MatchArena.Active?.ReceiveRound(next);
 
+    private void RaidBossChanged(bool previous, bool next) => RefreshArenaCollider();
+
+    private void RefreshArenaCollider()
+    {
+        if (playerCollider != null)
+            playerCollider.enabled = (!isRaidBoss.Value || raidBossIncarnated.Value) && (arenaVitals.Value.Team == 0 || arenaVitals.Value.Health > 0f);
+    }
+
     private void VitalsChanged(ArenaVitals previous, ArenaVitals next)
     {
-        if (IsClient && previous.Team == next.Team && next.Team != 0 && previous.Health > next.Health
+        bool disembodiedBoss = isRaidBoss.Value && !raidBossIncarnated.Value;
+        if (IsClient && !disembodiedBoss && previous.Team == next.Team && next.Team != 0 && previous.Health > next.Health
             && Mathf.Approximately(previous.Maximum, next.Maximum))
         {
             if (IsLocalHuman) GameAudio.Play("Player/Player_Hurt", transform.position, true, CombatId, .12f);
             if (next.Health <= 0) GameAudio.Play("Player/Death", transform.position, IsLocalHuman, CombatId);
         }
-        if (playerCollider != null)
-            playerCollider.enabled = next.Team == 0 || next.Health > 0f;
+        RefreshArenaCollider();
+        if (previous.Team != 0 && next.Team == 0) RestoreRaidVisuals();
         if (next.Team == 0 || previous.Team != next.Team)
         {
             arenaFlashUntil = 0f;
@@ -365,11 +412,15 @@ public sealed partial class NetworkFox
             arenaRound.Value = state;
     }
 
-    internal void EnterArena(byte team, Vector2 position)
+    internal void EnterArena(byte team, Vector2 position, bool isRaidBoss = false, float healthMultiplier = 1f)
     {
-        float maximum = EquippedCombat?.MaxHealth ?? MatchArena.FullHealth;
+        float maximum = (EquippedCombat?.MaxHealth ?? MatchArena.FullHealth) * Mathf.Max(.2f, healthMultiplier);
         arenaBaseHealth = maximum;
         arenaDamageMultiplier = 1f;
+        this.isRaidBoss.Value = isRaidBoss;
+        raidBossIncarnated.Value = false;
+        raidReady.Value = false;
+        raidRewardPicked.Value = false;
         arenaVitals.Value = new ArenaVitals { Team = team, Health = maximum, Maximum = maximum };
         CancelLockedFormUpload();
         ResetArenaActions();
@@ -389,10 +440,48 @@ public sealed partial class NetworkFox
         arenaVitals.Value = state;
     }
 
+    internal void ReviveInArena(Vector2 position, float healthFraction, float invulnerableSeconds = 1.0f)
+    {
+        if (!IsServer || !InMatchArena) return;
+        float maxHp = ArenaMaxHealth > 0f ? ArenaMaxHealth : (EquippedCombat?.MaxHealth ?? MatchArena.FullHealth);
+        float hp = Mathf.Clamp(maxHp * healthFraction, 1f, maxHp);
+        arenaVitals.Value = new ArenaVitals { Team = ArenaTeam, Health = hp, Maximum = maxHp };
+        ResetArenaActions();
+        invulnerableUntil = ArenaTime + invulnerableSeconds;
+        MatchArena.Active?.CombatWorld?.Forget(CombatId);
+        RefreshArenaCollider();
+        Warp(position);
+    }
+
+    internal void IncarnateBossInArena(Vector2 position, float maxHealth, byte[] png, string title, string tintHex, string bark)
+    {
+        if (!IsServer || !InMatchArena || !isRaidBoss.Value) return;
+        if (png != null && png.Length > 0)
+            InstallForm(png, new FixedString128Bytes(FormAtlas.Hash(png)), animate: false);
+        arenaBaseHealth = maxHealth;
+        arenaDamageMultiplier = 1f;
+        raidBossIncarnated.Value = true;
+        arenaVitals.Value = new ArenaVitals { Team = 2, Health = maxHealth, Maximum = maxHealth };
+        ResetArenaActions();
+        invulnerableUntil = ArenaTime + 1.0d;
+        RefreshArenaCollider();
+        Warp(position);
+        ApplyRaidSummonVisualsRpc(
+            new FixedString64Bytes(string.IsNullOrWhiteSpace(title) ? "深渊魔王真身" : title),
+            new FixedString32Bytes(string.IsNullOrWhiteSpace(tintHex) ? "#A855F7" : tintHex),
+            RaidRules.BossIncarnationScale,
+            new FixedString128Bytes(string.IsNullOrWhiteSpace(bark) ? "魔王真身降临！" : bark));
+    }
+
     internal void ExitArena(Vector2 position)
     {
+        RestoreRaidEntryForm();
         arenaDamageMultiplier = 1f;
         arenaBaseHealth = 0f;
+        isRaidBoss.Value = false;
+        raidBossIncarnated.Value = false;
+        raidReady.Value = false;
+        raidRewardPicked.Value = false;
         arenaVitals.Value = default;
         ResetArenaActions();
         Warp(position);
@@ -460,9 +549,9 @@ public sealed partial class NetworkFox
         return applied;
     }
 
-    internal bool HealInArena(float amount)
+    internal bool HealInArena(float amount, bool allowOutsidePlay = false)
     {
-        if (!IsServer || !ArenaAlive || amount <= 0f || MatchArena.Active?.Playing != true)
+        if (!IsServer || !ArenaAlive || amount <= 0f || (!allowOutsidePlay && MatchArena.Active?.Playing != true))
             return false;
         var state = arenaVitals.Value;
         state.Health = Mathf.Min(ArenaMaxHealth, state.Health + amount);
@@ -673,6 +762,7 @@ public sealed partial class NetworkFox
         int slot = availability.FindReadySlot(now, capacity);
         if (slot < 0 || FormMovement <= 0f || FormDodgeBlocked)
             return;
+        if (IsInChallenge) { StartChallengeDodge(code); return; }
         Vector2 direction = PlayerMovement.ToPlaneDirection(Decode(code));
         Vector2 start = body.position;
         float distance = MotionDistance(direction, DodgeDistance);
@@ -727,5 +817,143 @@ public sealed partial class NetworkFox
             else if (hit.Damage > 0) GameAudio.Play("Skills/DamageOverTime_Tick", hit.Point, false, 0, .35f);
             arena.ShowImpact(hit, NetworkManager.LocalClientId);
         }
+    }
+
+    // --- 1vN Boss Raid RPCs ---
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    internal void BossMeditateServerRpc() => MatchArena.Active?.TryBossMeditate(this);
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    internal void BossCastCalamityServerRpc(byte kind, FixedString512Bytes customJson)
+        => MatchArena.Active?.TryBossQueueCalamity(this, (BossCalamityKind)kind, customJson.ToString());
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    internal void BossCastCurseServerRpc(byte kind, ulong[] targetClientIds = null)
+        => MatchArena.Active?.TryBossQueueCurse(this, (BossCurseKind)kind, targetClientIds);
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    internal void BossCastCustomCurseServerRpc(FixedString512Bytes customJson, ulong[] targetClientIds = null)
+        => MatchArena.Active?.TryBossQueueCustomCurse(this, customJson.ToString(), targetClientIds);
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    internal void BossSummonWaveServerRpc() => MatchArena.Active?.TryBossQueueWhiteboxWave(this);
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    internal void BossSummonAiServerRpc(bool elite, byte[] png, FixedString64Bytes title,
+        FixedString32Bytes tintHex, float scale, FixedString128Bytes bark, byte manaCost = 0)
+        => MatchArena.Active?.TryBossQueueAiSummon(this, elite, png, title.ToString(), tintHex.ToString(), scale, bark.ToString(), manaCost);
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    internal void BossSubmitIncarnationFormServerRpc(byte[] png, FixedString64Bytes title,
+        FixedString32Bytes tintHex, FixedString128Bytes bark)
+        => MatchArena.Active?.TryBossSetIncarnationForm(this, png, title.ToString(), tintHex.ToString(), bark.ToString());
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    internal void BeginBossIncarnationUploadServerRpc(int totalBytes, FixedString64Bytes title,
+        FixedString32Bytes tintHex, FixedString128Bytes bark)
+        => MatchArena.Active?.TryBossBeginIncarnationUpload(this, totalBytes, title.ToString(), tintHex.ToString(), bark.ToString());
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    internal void UploadBossIncarnationChunkServerRpc(int offset, byte[] part)
+        => MatchArena.Active?.TryBossUploadIncarnationChunk(this, offset, part);
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    internal void BossCancelQueuedServerRpc(int slotId)
+        => MatchArena.Active?.TryBossCancelQueued(this, slotId);
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    internal void BossBattleCommandServerRpc(byte command, int slotId, Vector2 worldPos)
+        => MatchArena.Active?.TryBossBattleCommand(this, command, slotId, worldPos);
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    internal void HeroSubmitEvolvedFormServerRpc(byte[] png)
+        => MatchArena.Active?.TryHeroInstallEvolvedForm(this, png);
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    internal void RaidReadyServerRpc() => MatchArena.Active?.SetRaidReady(this, true);
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    internal void RaidSetReadyServerRpc(bool ready) => MatchArena.Active?.SetRaidReady(this, ready);
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    internal void RaidPickRewardServerRpc(byte choice) => MatchArena.Active?.TryPickRaidReward(this, choice);
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    internal void HeroPingServerRpc(Vector2 worldPos) => MatchArena.Active?.TryHeroPing(this, worldPos);
+
+    [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
+    internal void BossCommandFeedbackRpc(bool ok, FixedString128Bytes message)
+        => BossRaidHud.ReceiveBossFeedback(ok, message.ToString());
+
+    [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
+    internal void HeroEvolveFeedbackRpc(bool ok, FixedString128Bytes message)
+        => BossRaidHud.ReceiveHeroFeedback(ok, message.ToString());
+
+    [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
+    internal void SyncBossTacticalSlotsRpc(BossTacticalSlot[] slots, bool autoCast)
+        => BossRaidHud.ReceiveBossTacticalSlots(slots, autoCast);
+
+    [Rpc(SendTo.Owner, InvokePermission = RpcInvokePermission.Server)]
+    internal void SyncBossQueuedItemsRpc(BossQueuedItem[] items)
+        => BossRaidHud.ReceiveBossQueuedItems(items);
+
+    [Rpc(SendTo.ClientsAndHost, InvokePermission = RpcInvokePermission.Server)]
+    internal void ShowRaidTelegraphRpc(RaidTelegraphMarker marker)
+        => BossRaidHud.ReceiveTelegraph(marker);
+
+    [Rpc(SendTo.ClientsAndHost, InvokePermission = RpcInvokePermission.Server, Delivery = RpcDelivery.Unreliable)]
+    internal void SyncRaidDownedMarkersRpc(RaidDownedMarker[] markers)
+        => BossRaidHud.ReceiveDownedMarkers(markers);
+
+    [Rpc(SendTo.ClientsAndHost, InvokePermission = RpcInvokePermission.Server)]
+    internal void ShowHeroPingRpc(Vector2 worldPos, FixedString64Bytes senderName)
+        => BossRaidHud.ReceiveHeroPing(worldPos, senderName.ToString());
+
+    [Rpc(SendTo.ClientsAndHost, InvokePermission = RpcInvokePermission.Server)]
+    internal void ShowRaidReportRpc(byte winner, FixedString128Bytes headline, RaidReportEntry[] entries)
+        => BossRaidHud.ReceiveRaidReport(winner, headline.ToString(), entries);
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    internal void BossDeployAtServerRpc(int slotId, Vector2 worldPos, Vector2 direction)
+        => MatchArena.Active?.TryBossDeployAt(this, slotId, worldPos, direction);
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    internal void BossSetAutoCastServerRpc(bool autoCast)
+        => MatchArena.Active?.SetBossAutoCast(this, autoCast);
+
+    private Vector3? raidOriginalScale;
+    private readonly Dictionary<SpriteRenderer, Color> raidOriginalTints = new();
+
+    private void RestoreRaidVisuals()
+    {
+        if (raidOriginalScale.HasValue) transform.localScale = raidOriginalScale.Value;
+        raidOriginalScale = null;
+        foreach (var tint in raidOriginalTints)
+            if (tint.Key != null) tint.Key.color = tint.Value;
+        raidOriginalTints.Clear();
+    }
+
+    [Rpc(SendTo.ClientsAndHost, InvokePermission = RpcInvokePermission.Server)]
+    internal void ApplyRaidSummonVisualsRpc(FixedString64Bytes title, FixedString32Bytes tintHex,
+        float scale, FixedString128Bytes bark)
+    {
+        if (scale > .2f && !Mathf.Approximately(scale, 1f))
+        {
+            raidOriginalScale ??= transform.localScale;
+            transform.localScale = raidOriginalScale.Value * Mathf.Clamp(scale, .6f, 2.2f);
+        }
+        if (ColorUtility.TryParseHtmlString(tintHex.ToString(), out Color tint))
+        {
+            foreach (SpriteRenderer sr in GetComponentsInChildren<SpriteRenderer>(true))
+            {
+                if (sr == null || sr.gameObject.name == "OwnerMarker") continue;
+                raidOriginalTints.TryAdd(sr, sr.color);
+                sr.color = tint;
+            }
+        }
+        string barkText = bark.ToString();
+        if (!string.IsNullOrWhiteSpace(barkText))
+            chat?.ShowLine(transform.position, barkText);
     }
 }

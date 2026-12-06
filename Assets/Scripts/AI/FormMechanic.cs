@@ -10,7 +10,9 @@ internal enum FormVisual : byte
     dash, multi, delayed, parry, charge, pierce, ricochet, split, @return, homing,
     blink, swap, heal, haste, power, quick,
     cripple, bomb, drain, recall,
-    bloodpact, whiffbacklash, vulnerable, friendlyfire
+    bloodpact, whiffbacklash, vulnerable, friendlyfire,
+    taunt, silence, chill, freeze, tether, purge, reflect,
+    blind, fear, stealth, conductive, oiled, thorns, soul_link, stasis, magnetize, contagion
 }
 
 internal static class ArenaSupportRules
@@ -58,7 +60,7 @@ internal sealed class FormMechanic
     internal bool HitsAlly => IsAllyShield || trigger == "ally";
     internal float HealAmount => healAmount != 0f ? healAmount : strength * ArenaSupportRules.LegacyHealReferenceHealth;
 
-    internal void Validate(bool ranged, bool passive = false)
+    internal void Validate(bool ranged, bool passive = false, bool tdAttack = false)
     {
         FormVisual visual = Visual;
         if (trigger == "everyN" && (triggerCount < 2 || triggerCount > 8))
@@ -93,7 +95,8 @@ internal sealed class FormMechanic
                         ? Within(strength, ArenaSupportRules.AttackRateBonus(.01f),
                             ArenaSupportRules.AttackRateBonus(ArenaSupportRules.MaxAttackTimeReduction))
                         : Within(strength, .01f, 1f));
-            if (!(trigger == "release" || trigger == "onKill" || passive) || !validSupport)
+            if (!(trigger == "release" || trigger == "onKill" || passive ||
+                  tdAttack && visual == FormVisual.heal && (hitLike || trigger is "impact" or "ally")) || !validSupport)
                 throw new InvalidDataException("辅助效果参数无效。");
             return;
         }
@@ -119,6 +122,39 @@ internal sealed class FormMechanic
             };
             if (!validNew)
                 throw new InvalidDataException("新效果参数无效。");
+            return;
+        }
+        if (visual is >= FormVisual.taunt and <= FormVisual.contagion)
+        {
+            bool validAtomic = visual switch
+            {
+                FormVisual.taunt => (hitLike || selfTrigger) && Within(duration, .5f, 5f)
+                    && (radius == 0f || Within(radius, .5f, 12f)),
+                FormVisual.silence => hitLike && Within(duration, .4f, 4f),
+                FormVisual.chill => hitLike && Within(duration, .5f, 8f) && Within(strength, .05f, .65f),
+                FormVisual.freeze => hitLike && Within(duration, .3f, 3.5f),
+                FormVisual.tether => hitLike && Within(duration, 1.5f, 6f) && Within(radius, 2f, 6f),
+                FormVisual.purge => hitLike,
+                FormVisual.reflect => selfTrigger && target is null or "" or "self" && Within(duration, .4f, 2.5f),
+                FormVisual.blind => hitLike && Within(duration, .8f, 5f),
+                FormVisual.fear => hitLike && Within(duration, .4f, 3f),
+                FormVisual.stealth => selfTrigger && target is null or "" or "self"
+                    && Within(duration, .8f, 5f) && Within(strength, 0f, .5f),
+                FormVisual.conductive => hitLike && Within(duration, 1.5f, 8f),
+                FormVisual.oiled => hitLike && Within(duration, 1.5f, 8f),
+                FormVisual.thorns => selfTrigger && target is null or "" or "self"
+                    && Within(duration, 1f, 6f) && Within(strength, .1f, .65f),
+                FormVisual.soul_link => (hitLike || trigger == "ally" || selfTrigger)
+                    && Within(duration, 1.5f, 8f) && Within(strength, .15f, .6f),
+                FormVisual.stasis => (hitLike || trigger == "ally" || selfTrigger) && Within(duration, .6f, 4f),
+                FormVisual.magnetize => (hitLike || selfTrigger)
+                    && Within(duration, 1f, 6f) && Within(radius, 1.5f, 6f),
+                FormVisual.contagion => hitLike && Within(duration, 2f, 8f)
+                    && (radius == 0f || Within(radius, 1.5f, 4.5f)),
+                _ => false
+            };
+            if (!validAtomic)
+                throw new InvalidDataException("扩展原子机制参数无效。");
             return;
         }
         bool valid = visual is >= FormVisual.poison and <= FormVisual.blast
@@ -154,7 +190,7 @@ internal static class FormVisuals
     internal static bool IsDamageField(FormVisual kind) => kind is FormVisual.pulse or FormVisual.moving;
 
     internal static FormVisual Kind(string name)
-        => Enum.TryParse(name, out FormVisual value) && value.ToString() == name && value <= FormVisual.friendlyfire
+        => Enum.TryParse(name, out FormVisual value) && value.ToString() == name && value <= FormVisual.contagion
             ? value : FormVisual.none;
 }
 
@@ -163,7 +199,7 @@ internal sealed class FormStatusSet
     internal sealed class Entry
     {
         internal FormMechanic Effect;
-        internal NetworkFox Source;
+        internal FormCombatWorld.Caster Source;
         internal FormAttack Skill;
         internal bool Ranged;
         internal double Until, Next, PassedAt;
@@ -172,11 +208,17 @@ internal sealed class FormStatusSet
         internal uint VisualId;
         internal byte SourceTeam;
         internal bool FriendlyToCarrier;
+        internal int Stacks;
+        internal ulong LinkedActorId;
     }
 
     private readonly List<Entry> entries = new();
 
     internal Entry Apply(FormMechanic effect, NetworkFox source, double now, byte sourceTeam = 0)
+        => Apply(effect, new FormCombatWorld.Caster(source != null ? source.CombatId : FormCombatWorld.NoActor,
+            sourceTeam, player: source), now, sourceTeam);
+
+    internal Entry Apply(FormMechanic effect, FormCombatWorld.Caster source, double now, byte sourceTeam = 0)
     {
         FormVisual kind = effect.Visual;
         // Separate contract nodes stack; recasting the same node refreshes its own duration.
@@ -186,7 +228,7 @@ internal sealed class FormStatusSet
         foreach (Entry entry in entries)
         {
             if (entry.Effect.Visual != kind || entry.Until <= now ||
-                independent && (entry.Source != source || entry.Effect != effect))
+                independent && (entry.Source.Id != source.Id || entry.Effect != effect))
                 continue;
             layers++;
             if (chosen == null || entry.Until < chosen.Until)
@@ -195,7 +237,7 @@ internal sealed class FormStatusSet
         int limit = kind == FormVisual.poison ? 3 : 1;
         if (layers < limit)
         {
-            chosen = new Entry { Next = now + effect.interval };
+            chosen = new Entry { Next = now + effect.interval, Stacks = 1 };
             entries.Add(chosen);
         }
         else if (kind is FormVisual.bomb or FormVisual.recall)
@@ -206,6 +248,11 @@ internal sealed class FormStatusSet
         else if (kind == FormVisual.burn)
         {
             chosen.Next = Math.Min(chosen.Next, now + effect.interval);
+        }
+        else if (kind == FormVisual.chill)
+        {
+            chosen.Stacks = Math.Min(3, chosen.Stacks + 1);
+            chosen.Next = now + effect.interval;
         }
         else if (kind != FormVisual.poison)
         {
@@ -225,6 +272,187 @@ internal sealed class FormStatusSet
         chosen.PassedAt = -1d;
         chosen.FriendlyToCarrier = kind == FormVisual.bomb && effect.target is "self" or "ally";
         return chosen;
+    }
+
+    internal bool HasVisual(FormVisual kind, double now)
+    {
+        foreach (Entry entry in entries)
+            if (entry.Effect.Visual == kind && entry.Until > now)
+                return true;
+        return false;
+    }
+
+    internal int RemoveVisual(FormVisual kind, Action<Entry> stop)
+    {
+        int removed = 0;
+        for (int i = entries.Count - 1; i >= 0; i--)
+        {
+            if (entries[i].Effect.Visual != kind) continue;
+            stop?.Invoke(entries[i]);
+            entries.RemoveAt(i);
+            removed++;
+        }
+        return removed;
+    }
+
+    internal bool CastBlocked(double now)
+    {
+        foreach (Entry entry in entries)
+            if (entry.Until > now && entry.Effect.Visual is FormVisual.silence or FormVisual.freeze or FormVisual.stasis)
+                return true;
+        return false;
+    }
+
+    internal bool IsStasis(double now) => HasVisual(FormVisual.stasis, now);
+    internal bool IsStealthed(double now) => HasVisual(FormVisual.stealth, now);
+    internal bool IsBlinded(double now) => HasVisual(FormVisual.blind, now);
+    internal bool IsReflectActive(double now) => HasVisual(FormVisual.reflect, now);
+
+    internal bool IsMagnetized(double now, out float radius)
+    {
+        radius = 0f;
+        foreach (Entry entry in entries)
+        {
+            if (entry.Until > now && entry.Effect.Visual == FormVisual.magnetize)
+            {
+                radius = Mathf.Max(radius, entry.Effect.radius > 0f ? entry.Effect.radius : 3.5f);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    internal float ChillFactor(double now)
+    {
+        float maxChill = 0f;
+        foreach (Entry entry in entries)
+            if (entry.Until > now && entry.Effect.Visual == FormVisual.chill)
+                maxChill = Mathf.Max(maxChill, entry.Effect.strength > 0f ? entry.Effect.strength : .30f);
+        return maxChill;
+    }
+
+    internal float ThornsRatio(double now)
+    {
+        float ratio = 0f;
+        foreach (Entry entry in entries)
+            if (entry.Until > now && entry.Effect.Visual == FormVisual.thorns)
+                ratio = Mathf.Max(ratio, entry.Effect.strength > 0f ? entry.Effect.strength : .35f);
+        return ratio;
+    }
+
+    internal bool TryGetTauntSource(double now, out NetworkFox taunter)
+    {
+        taunter = null;
+        foreach (Entry entry in entries)
+        {
+            if (entry.Until > now && entry.Effect.Visual == FormVisual.taunt && entry.Source.Player != null && entry.Source.Player.ArenaAlive)
+            {
+                taunter = entry.Source.Player;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    internal bool TryGetFearAnchor(double now, out Vector2 anchor)
+    {
+        anchor = default;
+        foreach (Entry entry in entries)
+        {
+            if (entry.Until > now && entry.Effect.Visual == FormVisual.fear)
+            {
+                anchor = entry.Source.Player != null && entry.Source.Player.IsSpawned ? entry.Source.Player.TrialPosition : entry.Anchor;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    internal bool TryGetTether(double now, out Entry tether)
+    {
+        tether = null;
+        foreach (Entry entry in entries)
+        {
+            if (entry.Until > now && entry.Effect.Visual == FormVisual.tether)
+            {
+                tether = entry;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    internal bool TryGetSoulLink(double now, out Entry link)
+    {
+        link = null;
+        foreach (Entry entry in entries)
+        {
+            if (entry.Until > now && entry.Effect.Visual == FormVisual.soul_link)
+            {
+                link = entry;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    internal bool TryGetContagion(double now, out Entry contagion)
+    {
+        contagion = null;
+        foreach (Entry entry in entries)
+        {
+            if (entry.Until > now && entry.Effect.Visual == FormVisual.contagion)
+            {
+                contagion = entry;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    internal void CollectContagiousDebuffs(double now, List<Entry> output)
+    {
+        output.Clear();
+        foreach (Entry entry in entries)
+        {
+            if (entry.Until <= now) continue;
+            if (entry.Effect.Visual is FormVisual.poison or FormVisual.burn or FormVisual.slow or FormVisual.chill or FormVisual.vulnerable)
+                output.Add(entry);
+        }
+    }
+
+    // Removes positive buffs and shields WITHOUT triggering onShieldBreak.
+    internal int PurgePositive(double now, Action<Entry> stop)
+    {
+        int removed = 0;
+        for (int i = entries.Count - 1; i >= 0; i--)
+        {
+            Entry entry = entries[i];
+            if (entry.Until <= now) continue;
+            if (entry.Effect.Visual is FormVisual.shield or FormVisual.haste or FormVisual.power or FormVisual.quick
+                or FormVisual.thorns or FormVisual.stealth or FormVisual.reflect)
+            {
+                stop?.Invoke(entry);
+                entries.RemoveAt(i);
+                removed++;
+            }
+        }
+        return removed;
+    }
+
+    internal float ConsumeStealth(double now, Action<Entry> stop)
+    {
+        float bonus = 0f;
+        for (int i = entries.Count - 1; i >= 0; i--)
+        {
+            Entry entry = entries[i];
+            if (entry.Effect.Visual != FormVisual.stealth) continue;
+            if (entry.Until > now)
+                bonus = Mathf.Max(bonus, entry.Effect.strength);
+            stop?.Invoke(entry);
+            entries.RemoveAt(i);
+        }
+        return bonus;
     }
 
     internal bool HasBomb(double now)
@@ -266,21 +494,30 @@ internal sealed class FormStatusSet
 
     internal void ReceiveBomb(Entry bomb) => entries.Add(bomb);
 
+    internal void RemoveSources(Func<ulong, bool> active, Action<Entry> stop)
+    {
+        for (int i = entries.Count - 1; i >= 0; i--)
+        {
+            if (active(entries[i].Source.Id)) continue;
+            stop(entries[i]);
+            entries.RemoveAt(i);
+        }
+    }
+
     internal void Tick(double now, Action<Entry> tick, Action<Entry> stop, Action<Entry> expire = null)
     {
         foreach (Entry entry in entries.ToArray())
         {
             if (entry.Effect.Visual is FormVisual.poison or FormVisual.burn)
             {
-                while (entry.Next <= now && entry.Next <= entry.Until + .00001)
+                while (entry.Next <= now && entry.Next <= entry.Until + .00001 && entries.Contains(entry))
                 {
                     tick(entry);
                     entry.Next += entry.Effect.interval;
                 }
             }
-            if (entry.Until <= now)
+            if (entry.Until <= now && entries.Remove(entry))
             {
-                entries.Remove(entry);
                 expire?.Invoke(entry);
                 stop(entry);
             }
@@ -298,7 +535,7 @@ internal sealed class FormStatusSet
     internal bool DodgeBlocked(double now)
     {
         foreach (Entry entry in entries)
-            if (entry.Until > now && entry.Effect.Visual is FormVisual.cripple or FormVisual.whiffbacklash)
+            if (entry.Until > now && entry.Effect.Visual is FormVisual.cripple or FormVisual.whiffbacklash or FormVisual.freeze or FormVisual.stasis)
                 return true;
         return false;
     }
@@ -312,6 +549,24 @@ internal sealed class FormStatusSet
         return 0f;
     }
 
+    internal void DescribeActive(double now, List<string> output)
+    {
+        foreach (Entry entry in entries)
+        {
+            if (entry.Until <= now) continue;
+            float rem = (float)(entry.Until - now);
+            string kind = entry.Effect.Visual.ToString();
+            if (entry.Effect.Visual == FormVisual.shield)
+                output.Add($"shield({entry.Shield:0}HP, {rem:0.0}s)");
+            else if (entry.Stacks > 1)
+                output.Add($"{kind}x{entry.Stacks}({rem:0.0}s)");
+            else
+                output.Add($"{kind}({rem:0.0}s)");
+        }
+    }
+
+    internal bool Has(FormVisual visual, double now) => entries.Exists(entry => entry.Effect.Visual == visual && entry.Until > now);
+
     internal float Movement(double now)
     {
         float slow = 0f;
@@ -319,7 +574,7 @@ internal sealed class FormStatusSet
         {
             if (entry.Until <= now)
                 continue;
-            if (entry.Effect.Visual == FormVisual.root)
+            if (entry.Effect.Visual is FormVisual.root or FormVisual.freeze or FormVisual.stasis)
                 return 0f;
             if (entry.Effect.Visual == FormVisual.slow)
                 slow = Mathf.Max(slow, entry.Effect.strength);
@@ -350,12 +605,30 @@ internal sealed class FormStatusSet
     internal float Damage(float damage, double now, bool direct, Action<Entry> stop, float multiplier = 1f, byte attackerTeam = 0)
         => Damage(damage, now, direct, stop, out _, multiplier, attackerTeam);
 
-    internal float Damage(float damage, double now, bool direct, Action<Entry> stop, out bool shieldBroken, float multiplier = 1f, byte attackerTeam = 0)
+    internal float Damage(float damage, double now, bool direct, Action<Entry> stop, out bool shieldBroken, float multiplier = 1f, byte attackerTeam = 0, bool isBlast = false)
     {
         shieldBroken = false;
         if (damage <= 0f)
             return 0f;
+        if (IsStasis(now))
+            return 0f;
         float baseDamage = damage;
+        // Freeze shatter: heavy direct hit (>=16) or blast shatters freeze for 1.5x damage.
+        bool shattered = false;
+        if ((direct && baseDamage >= 16f) || isBlast)
+        {
+            for (int i = entries.Count - 1; i >= 0; i--)
+            {
+                if (entries[i].Until > now && entries[i].Effect.Visual == FormVisual.freeze)
+                {
+                    shattered = true;
+                    stop(entries[i]);
+                    entries.RemoveAt(i);
+                }
+            }
+        }
+        if (shattered)
+            damage *= 1.5f;
         for (int i = entries.Count - 1; i >= 0; i--)
         {
             Entry entry = entries[i];
@@ -394,6 +667,7 @@ internal sealed class FormStatusSet
         {
             if (negativeOnly && (entries[i].Effect.Visual is FormVisual.shield or FormVisual.recall
                 or FormVisual.vulnerable or FormVisual.whiffbacklash
+                or FormVisual.reflect or FormVisual.stealth or FormVisual.thorns or FormVisual.stasis
                 || entries[i].Effect.Visual == FormVisual.bomb && entries[i].FriendlyToCarrier
                 || entries[i].Effect.Visual is >= FormVisual.haste and <= FormVisual.quick))
                 continue;
@@ -412,10 +686,12 @@ internal sealed class FormField
     internal const double WaveAverageStrength = WaveMinStrength
         + (1d - WaveMinStrength) * (1d + WaveCoreFraction + (double)WaveCoreFraction * WaveCoreFraction) / 3d;
 
-    internal NetworkFox Owner;
+    internal FormCombatWorld.Caster Owner;
     internal FormMechanic Effect;
     internal FormAttack Skill;
     internal bool Ranged;
+    internal bool IsExternalSpell;
+    internal byte ForcedTeam;
     internal Vector2 Origin, Direction;
     internal double Started, Ends, Next;
     internal uint VisualId;

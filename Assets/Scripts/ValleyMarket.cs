@@ -35,6 +35,37 @@ internal static class ValleyMarket
     };
     internal static int Shift(Shop shop, double roomSeconds) => (int)(Math.Max(0d, roomSeconds) / 600d) % shop.Staff.Length;
 
+    internal sealed class Worksite
+    {
+        internal readonly string Name, Art;
+        internal readonly Vector2 Position;
+        internal readonly int Seconds, Pay;
+        internal Worksite(string name, string art, Vector2 position, int seconds, int pay)
+            => (Name, Art, Position, Seconds, Pay) = (name, art, position, seconds, pay);
+        internal bool Nearby(Vector2 feet) => (feet - Position).sqrMagnitude <= 3f * 3f;
+    }
+
+    internal static readonly Worksite[] Worksites = {
+        new("砍伐场", "TimberYard", new(-104f, 10f), 12, 4),
+        new("采石场", "StoneQuarry", new(110f, -11f), 15, 5)
+    };
+
+    // One deliberate start per shift. Dropping the site (walking away, changing mode or
+    // losing focus) forfeits the shift; a completed shift cannot be collected twice.
+    internal sealed class ShiftClock
+    {
+        internal Worksite Active { get; private set; }
+        internal double Due { get; private set; }
+        internal int Step(Worksite site, bool start, double now)
+        {
+            if (Active != site) Active = null;
+            if (site == null) return 0;
+            if (Active != null && now >= Due) { Active = null; return site.Pay; }
+            if (Active == null && start) { Active = site; Due = now + site.Seconds; }
+            return 0;
+        }
+    }
+
     [Serializable] internal sealed class Purse
     {
         public int coins = 80;

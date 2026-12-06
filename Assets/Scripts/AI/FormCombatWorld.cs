@@ -15,6 +15,9 @@ internal struct FormVfxEvent : INetworkSerializable
     public double Started;
     public ulong Target, Owner;
     public bool Ranged;
+    // Local dispatch metadata, carried separately by the TD RPC.
+    internal byte TdTeam;
+    internal bool TdUltimate;
     public FixedString128Bytes Form;
 
     // Area events reuse the projectile-speed slot for their visual tick interval.
@@ -66,6 +69,33 @@ internal sealed class FormCombatWorld
     internal const ulong PreviewCaster = 0;
     internal static ulong Monster(uint id) => (1UL << 63) | id;
 
+    internal const byte TdScope = 4;
+    internal static ulong TdUnitActorId(uint unitId) => (3UL << 62) | unitId;
+    internal static ulong TdBaseActorId(int slot) => (3UL << 62) | (1UL << 32) | (uint)slot;
+    internal static bool IsTdBase(ulong id) => id >> 32 == ((3UL << 30) | 1UL);
+
+    internal readonly struct Caster
+    {
+        internal readonly ulong Id;
+        internal readonly byte Team;
+        internal readonly float DamageMultiplier;
+        internal readonly FixedString128Bytes FormId;
+        internal readonly bool CompetitiveLimits, TdUltimate;
+        internal readonly NetworkFox Player;
+
+        internal Caster(ulong id, byte team, float damageMultiplier = 1f, FixedString128Bytes formId = default,
+            bool competitiveLimits = false, NetworkFox player = null, bool tdUltimate = false)
+        {
+            Id = id;
+            Team = team;
+            DamageMultiplier = damageMultiplier;
+            FormId = formId;
+            CompetitiveLimits = competitiveLimits;
+            TdUltimate = tdUltimate;
+            Player = player;
+        }
+    }
+
     internal readonly struct Actor
     {
         internal readonly ulong Id;
@@ -98,7 +128,7 @@ internal sealed class FormCombatWorld
     {
         internal bool Swapped, HitEnemy, BacklashArmed, BacklashResolved, AllShotsFired;
         internal int ActiveShots;
-        internal NetworkFox Owner;
+        internal Caster Owner;
         internal FormAttack Skill;
         internal bool Ranged;
         internal float BacklashDuration;
@@ -110,7 +140,9 @@ internal sealed class FormCombatWorld
         internal int Stage;
         internal float Remaining, Scale, AngularSpeed;
         internal Vector2 Point, Direction;
-        internal NetworkFox Owner;
+        internal Caster Owner;
+        internal byte ForcedTeam;
+        internal ulong ForcedCasterId;
         internal FormAttack Skill;
         internal FormMechanic AllyShield;
         internal FixedString128Bytes Form;
@@ -131,7 +163,12 @@ internal sealed class FormCombatWorld
     private ArenaCompetitiveLimits CompetitiveLimits => new(skillPointLimit?.Invoke() ?? WorkshopBudget.DefaultLimit);
     private readonly Func<double> clock;
     private readonly Func<List<Actor>> actors;
-    private readonly DamageActor damage;
+    internal delegate bool DamageActorEx(Caster owner, Actor actor, Vector2 at, Vector2 direction,
+        float amount, float push, bool direct, uint shot, bool damageTick, bool positiveHit);
+    private readonly DamageActorEx damage;
+    private readonly Func<ulong, FormMechanic[]> tdPassives;
+    private readonly Action<Caster, float> tdBacklash;
+    private readonly Func<ulong, bool> tdSourceActive, tdTargetActive;
     private readonly Func<Vector2, Vector2, float, float, float> travel;
     private readonly Func<Vector2, Vector2, bool> clear;
     private readonly Action<FormVfxEvent> emit;
@@ -153,6 +190,9 @@ internal sealed class FormCombatWorld
     private readonly Dictionary<(ulong, int), double> passiveCooldowns = new();
     private readonly List<FormField> fields = new();
     private readonly List<Projectile> projectiles = new();
+    private readonly List<FormStatusSet.Entry> contagionScratch = new();
+    private double nextContagionTick;
+    private bool inReaction;
     private uint ids;
     private double now => clock();
 
@@ -162,13 +202,20 @@ internal sealed class FormCombatWorld
         Func<Actor, float, bool> healActor = null, Func<Vector2, Vector2, float, float, float> moveTravel = null,
         Action<NetworkFox, Actor, FormMechanic> arenaBuff = null, Func<Rect> areaBounds = null,
         Action<Actor, float> selfSacrifice = null, Action<NetworkFox, bool, float> backlashPenalty = null,
-        Func<FormMechanic[]> previewPassives = null, Action<string> onTrigger = null, Func<int> skillPointLimit = null)
+        Func<FormMechanic[]> previewPassives = null, Action<string> onTrigger = null, Func<int> skillPointLimit = null,
+        DamageActorEx damageActorEx = null, Func<ulong, FormMechanic[]> tdPassives = null,
+        Action<Caster, float> tdBacklash = null, Func<ulong, bool> tdSourceActive = null, Func<ulong, bool> tdTargetActive = null)
     {
         this.scope = scope;
         this.skillPointLimit = skillPointLimit;
         this.clock = clock;
         this.actors = actors;
-        this.damage = damage;
+        this.damage = damageActorEx ?? ((owner, actor, at, dir, amount, push, direct, shot, tick, positiveHit) =>
+            damage(owner.Player, actor, at, dir, amount, push, direct, shot, tick));
+        this.tdPassives = tdPassives;
+        this.tdBacklash = tdBacklash;
+        this.tdSourceActive = tdSourceActive;
+        this.tdTargetActive = tdTargetActive;
         this.travel = travel;
         this.clear = clear;
         this.emit = emit;
@@ -201,6 +248,26 @@ internal sealed class FormCombatWorld
         passiveCooldowns.Clear();
     }
 
+    // Run between ticks so projectile/field sweeps can finish simultaneous impacts.
+    internal void RemoveEliminatedSources()
+    {
+        for (int i = projectiles.Count - 1; i >= 0; i--)
+        {
+            var shot = projectiles[i];
+            if (SourceActive(shot.Owner)) continue;
+            Stop(shot.Id, 3);
+            shot.Skill.Release();
+            projectiles.RemoveAt(i);
+        }
+        for (int i = fields.Count - 1; i >= 0; i--)
+        {
+            if (SourceActive(fields[i].Owner)) continue;
+            Stop(fields[i].VisualId, 1);
+            fields.RemoveAt(i);
+        }
+        foreach (var set in statuses.Values) set.RemoveSources(tdSourceActive, StopStatus);
+    }
+
     internal void Forget(ulong id)
     {
         if (statuses.Remove(id, out FormStatusSet set))
@@ -229,14 +296,29 @@ internal sealed class FormCombatWorld
     }
 
     private uint Next() => (++ids) | ProjectileIdFlag;
-    private byte Team(NetworkFox owner) => scope == 2 ? owner.ArenaTeam : (byte)1;
-    private bool Eligible(Actor actor, NetworkFox owner) => actor.Team != Team(owner) && !actor.Immune;
-    private bool IsAlly(Actor actor, NetworkFox owner)
-        => (actor.Player != null || scope == 3) && actor.Id != CasterId(owner) && actor.Team == Team(owner);
-    private ulong CasterId(NetworkFox owner) => owner != null ? owner.CombatId : scope == 3 ? PreviewCaster : NoActor;
-    private bool UsesCompetitiveLimits(NetworkFox owner) => scope == 2 && owner.EquippedCombat?.WorkshopSkills != null;
-    private static ulong OwnerId(NetworkFox player) => player != null ? player.CombatId : NoActor;
-    private static FixedString128Bytes FormId(NetworkFox owner) => new(owner != null ? owner.CurrentFormId : "");
+    private Caster FromPlayer(NetworkFox player) => new(player != null ? player.CombatId : scope == 3 ? PreviewCaster : NoActor,
+        scope == 2 && player != null ? player.ArenaTeam : (byte)1, player: player);
+    private Caster FromActor(Actor actor) => scope == TdScope ? new Caster(actor.Id, (byte)actor.Team) : FromPlayer(actor.Player);
+    private byte FieldTeam(FormField field) => field.ForcedTeam != 0 ? field.ForcedTeam : Team(field.Owner);
+    private byte Team(Caster owner) => scope == 2 && owner.Player != null ? owner.Player.ArenaTeam : owner.Team;
+    private bool Eligible(Actor actor, Caster owner) => actor.Team != Team(owner) && !actor.Immune;
+    private bool IsAlly(Actor actor, Caster owner) => (scope == TdScope ? !actor.Immune && !IsTdBase(actor.Id) : actor.Player != null || scope == 3)
+        && actor.Id != owner.Id && actor.Team == Team(owner);
+    private bool UsesCompetitiveLimits(Caster owner) => scope == TdScope ? owner.CompetitiveLimits
+        : scope == 2 && owner.Player != null && owner.Player.EquippedCombat?.WorkshopSkills != null;
+    private ulong OwnerId(Caster owner) => scope == TdScope || owner.Player != null ? owner.Id : NoActor;
+    private static FixedString128Bytes FormId(Caster owner) => owner.Player != null ? new(owner.Player.CurrentFormId) : owner.FormId;
+    private bool SourceActive(Caster owner) => owner.Player != null ? owner.Player.IsSpawned
+        : scope == 3 || scope == TdScope && (tdSourceActive?.Invoke(owner.Id) ?? true);
+    private FormMechanic[] Passives(Caster owner) => scope == TdScope ? tdPassives?.Invoke(owner.Id)
+        : owner.Player != null ? owner.Player.EquippedCombat?.WorkshopPassives : scope == 3 ? previewPassives?.Invoke() : null;
+    internal bool Disarmed(ulong id) => statuses.TryGetValue(id, out var set) && set.Has(FormVisual.cripple, now);
+
+    private byte ShotTeam(Projectile shot) => shot.ForcedTeam != 0 ? shot.ForcedTeam : Team(shot.Owner);
+    private ulong ShotCasterId(Projectile shot) => shot.ForcedCasterId != 0 ? shot.ForcedCasterId : shot.Owner.Id;
+    private bool ShotEligible(Actor actor, Projectile shot) => actor.Team != ShotTeam(shot) && !actor.Immune;
+    private bool ShotIsAlly(Actor actor, Projectile shot)
+        => shot.ForcedTeam != 0 ? !actor.Immune && actor.Id != ShotCasterId(shot) && actor.Team == ShotTeam(shot) : IsAlly(actor, shot.Owner);
     private void Send(FormVfxEvent v)
     {
         v.Scope = scope;
@@ -255,7 +337,7 @@ internal sealed class FormCombatWorld
     internal bool ProjectileThreat(byte team, Vector2 position)
     {
         foreach (Projectile shot in projectiles)
-            if (shot.Owner != null && Team(shot.Owner) != team
+            if (shot.Owner.Player != null && Team(shot.Owner) != team
                 && (shot.Point - position).sqrMagnitude < 16f
                 && Vector2.Dot(position - shot.Point, shot.Direction) > 0f)
                 return true;
@@ -265,7 +347,7 @@ internal sealed class FormCombatWorld
     internal void ObserveAiProjectiles(byte team, Vector2 position, List<AiProjectile> result)
     {
         foreach (Projectile shot in projectiles)
-            if (shot.Owner != null && Team(shot.Owner) != team
+            if (shot.Owner.Player != null && Team(shot.Owner) != team
                 && (shot.Point - position).sqrMagnitude < 144f && clear(position, shot.Point))
                 result.Add(new AiProjectile(shot.Point, shot.Direction, shot.Skill.speed, shot.Skill.radius, shot.Remaining));
     }
@@ -274,7 +356,7 @@ internal sealed class FormCombatWorld
     {
         result.Clear();
         foreach (Projectile shot in projectiles)
-            if (shot.Owner != null && shot.Owner != bot && Team(shot.Owner) == bot.ArenaTeam
+            if (shot.Owner.Player != null && shot.Owner.Player != bot && Team(shot.Owner) == bot.ArenaTeam
                 && shot.AllyShield != null && (shot.TrackingTarget == NoActor || shot.TrackingTarget == bot.CombatId)
                 && (shot.Point - bot.TrialPosition).sqrMagnitude <= 64f && clear(bot.TrialPosition, shot.Point))
                 result.Add(new AiProjectile(shot.Point, shot.Direction, shot.Skill.speed, shot.Skill.radius, shot.Remaining,
@@ -289,6 +371,128 @@ internal sealed class FormCombatWorld
 
     internal bool DodgeBlocked(ulong actor)
         => statuses.TryGetValue(actor, out FormStatusSet set) && set.DodgeBlocked(now);
+
+    internal bool CastBlocked(ulong actor)
+        => statuses.TryGetValue(actor, out FormStatusSet set) && set.CastBlocked(now);
+
+    internal bool IsStasis(ulong actor)
+        => statuses.TryGetValue(actor, out FormStatusSet set) && set.IsStasis(now);
+
+    internal bool IsStealthed(ulong actor)
+        => statuses.TryGetValue(actor, out FormStatusSet set) && set.IsStealthed(now);
+
+    internal bool IsBlinded(ulong actor)
+        => statuses.TryGetValue(actor, out FormStatusSet set) && set.IsBlinded(now);
+
+    internal bool IsOiled(ulong actor)
+        => statuses.TryGetValue(actor, out FormStatusSet set) && set.HasVisual(FormVisual.oiled, now);
+
+    internal bool TryGetTauntSource(ulong actor, out NetworkFox taunter)
+    {
+        taunter = null;
+        if (!statuses.TryGetValue(actor, out FormStatusSet set) || !set.TryGetTauntSource(now, out NetworkFox candidate))
+            return false;
+        if (IsStealthed(candidate.CombatId) || IsStasis(candidate.CombatId))
+            return false;
+        taunter = candidate;
+        return true;
+    }
+
+    internal bool TryGetFearDirection(ulong actor, Vector2 position, out Vector2 fleeDirection)
+    {
+        fleeDirection = default;
+        if (!statuses.TryGetValue(actor, out FormStatusSet set) || !set.TryGetFearAnchor(now, out Vector2 anchor))
+            return false;
+        Vector2 away = position - anchor;
+        fleeDirection = away.sqrMagnitude > .0001f ? away.normalized : Vector2.right;
+        return true;
+    }
+
+    internal float ConsumeStealthBonus(ulong actor)
+    {
+        if (!statuses.TryGetValue(actor, out FormStatusSet set)) return 0f;
+        return set.ConsumeStealth(now, StopStatus);
+    }
+
+    internal void ClearProjectiles()
+    {
+        foreach (Projectile shot in projectiles)
+        {
+            Stop(shot.Id, 3);
+            shot.Skill.Release();
+        }
+        projectiles.Clear();
+    }
+
+    internal void DescribeStatuses(ulong actor, List<string> output)
+    {
+        if (output == null) return;
+        if (statuses.TryGetValue(actor, out FormStatusSet set))
+            set.DescribeActive(now, output);
+    }
+
+    internal bool HasStatus(ulong actor, FormVisual visual)
+        => statuses.TryGetValue(actor, out FormStatusSet set) && set.HasVisual(visual, now);
+
+    internal void ClearActorStatuses(ulong actor)
+    {
+        if (statuses.TryGetValue(actor, out FormStatusSet set))
+        {
+            set.Clear(StopStatus);
+            statuses.Remove(actor);
+        }
+    }
+
+    internal void ApplyExternalStatus(NetworkFox source, ulong targetId, Vector2 targetPos, FormMechanic effect, ulong linkedActorId = NoActor)
+    {
+        if (effect == null) return;
+        Status(FromPlayer(source), PassiveHostSkill, false, effect, targetId, targetPos);
+        if (linkedActorId != NoActor && statuses.TryGetValue(targetId, out FormStatusSet set)
+            && set.TryGetSoulLink(now, out FormStatusSet.Entry link))
+            link.LinkedActorId = linkedActorId;
+    }
+
+    internal void SpawnExternalField(NetworkFox source, FormMechanic effect, Vector2 point, Vector2 direction, byte forcedTeam = 2)
+    {
+        if (effect == null) return;
+        var hostSkill = new FormAttack { enabled = true, name = "魔王天灾", fieldOnly = true, effects = Array.Empty<FormMechanic>() };
+        CreateField(FromPlayer(source), hostSkill, true, effect, point, direction, isExternalSpell: true, forcedTeam: forcedTeam);
+    }
+
+    internal int ActiveRaidSpellCount()
+    {
+        double at = now;
+        int count = 0;
+        for (int i = 0; i < fields.Count; i++)
+        {
+            FormField f = fields[i];
+            if (f.Ends > at && (f.IsExternalSpell || f.ForcedTeam == 2 || (f.Owner.Player != null && Team(f.Owner) == 2)))
+                count++;
+        }
+        for (int i = 0; i < projectiles.Count; i++)
+        {
+            Projectile p = projectiles[i];
+            if (p.Owner.Player != null && Team(p.Owner) == 2)
+                count++;
+        }
+        foreach (FormStatusSet set in statuses.Values)
+            if (set.HasBomb(at)) count++;
+        return count;
+    }
+
+    internal void ClearRaidRoundEffects()
+    {
+        ClearProjectiles();
+        for (int i = 0; i < fields.Count; i++)
+            Stop(fields[i].VisualId, 1);
+        fields.Clear();
+        foreach (FormStatusSet set in statuses.Values)
+            set.Clear(StopStatus);
+        statuses.Clear();
+        rootRecovery.Clear();
+        crippleRecovery.Clear();
+        displacementRecovery.Clear();
+    }
 
     internal bool CanPassBomb(ulong carrierId)
     {
@@ -312,7 +516,7 @@ internal sealed class FormCombatWorld
         float bestDistSq = float.MaxValue;
         foreach (Actor other in roster)
         {
-            if (other.Id == carrier.Id || other.Immune) continue;
+            if (other.Id == carrier.Id || other.Immune || scope == TdScope && IsTdBase(other.Id)) continue;
             if (statuses.TryGetValue(other.Id, out FormStatusSet otherSet) && otherSet.HasBomb(at)) continue;
             if (!InArea(carrier.Position, radius, other.Position, other.Radius)) continue;
             if (!clear(carrier.Position, other.Position)) continue;
@@ -343,8 +547,8 @@ internal sealed class FormCombatWorld
             return false;
         }
         StopStatus(bomb);
-        if (target.Team != carrier.Team && carrier.Player != null)
-            bomb.Source = carrier.Player;
+        if (target.Team != carrier.Team && (scope == TdScope || carrier.Player != null))
+            bomb.Source = FromActor(carrier);
         bomb.PassedAt = at;
         bomb.FriendlyToCarrier = target.Team == Team(bomb.Source);
         bomb.VisualId = Next();
@@ -359,7 +563,7 @@ internal sealed class FormCombatWorld
             duration: .24f, direction: delta);
         Send(new FormVfxEvent
         {
-            Id = bomb.VisualId,
+            TdTeam = bomb.Source.Team, TdUltimate = bomb.Source.TdUltimate, Id = bomb.VisualId,
             Kind = FormVisual.bomb,
             Point = target.Position,
             Radius = bomb.Effect.radius,
@@ -378,24 +582,32 @@ internal sealed class FormCombatWorld
 
     internal uint Flash(NetworkFox owner, FormAttack skill, bool ranged, FormVisual kind, Vector2 point,
         float radius = 0f, float duration = .3f, ulong target = NoActor, Vector2 direction = default, byte facing = 0, float speed = 0f)
+        => Flash(FromPlayer(owner), skill, ranged, kind, point, radius, duration, target, direction, facing, speed);
+
+    internal uint Flash(Caster owner, FormAttack skill, bool ranged, FormVisual kind, Vector2 point,
+        float radius = 0f, float duration = .3f, ulong target = NoActor, Vector2 direction = default, byte facing = 0, float speed = 0f)
     {
         uint id = Next();
-        Send(new FormVfxEvent { Id = id, Kind = kind, Point = point, Radius = radius, Direction = direction,
+        Send(new FormVfxEvent { TdTeam = owner.Team, TdUltimate = owner.TdUltimate, Id = id, Kind = kind, Point = point, Radius = radius, Direction = direction,
             Duration = duration, Speed = speed, Target = target, Owner = OwnerId(owner), Ranged = ranged, Form = FormId(owner), Facing = facing });
         return id;
     }
 
-    private void Status(NetworkFox owner, FormAttack skill, bool ranged, FormMechanic effect, ulong target, Vector2 at, float actorHealth = 0f)
+    private void Status(Caster owner, FormAttack skill, bool ranged, FormMechanic effect, ulong target, Vector2 at, float actorHealth = 0f)
     {
+        if (effect.Visual != FormVisual.stasis && IsStasis(target))
+            return;
+        if (scope == TdScope && IsTdBase(target))
+            return;
         if (effect.Visual == FormVisual.root && UsesCompetitiveLimits(owner))
         {
-            var pair = (CasterId(owner), target);
+            var pair = (owner.Id, target);
             if (rootRecovery.TryGetValue(pair, out double ready) && ready > now) return;
             rootRecovery[pair] = now + effect.duration + WorkshopBudget.RootRecovery;
         }
         if (effect.Visual == FormVisual.cripple && UsesCompetitiveLimits(owner))
         {
-            var pair = (CasterId(owner), target);
+            var pair = (owner.Id, target);
             if (crippleRecovery.TryGetValue(pair, out double ready) && ready > now) return;
             crippleRecovery[pair] = now + effect.duration + WorkshopBudget.CrippleRecovery;
         }
@@ -410,36 +622,140 @@ internal sealed class FormCombatWorld
             Flash(owner, skill, ranged, FormVisual.cleanse, at, duration: .78f, target: target);
             return;
         }
+        if (effect.Visual == FormVisual.purge)
+        {
+            // Purge strips shields and buffs WITHOUT triggering onShieldBreak.
+            int purged = set.PurgePositive(now, StopStatus);
+            Flash(owner, skill, ranged, FormVisual.purge, at, duration: .55f, target: target);
+            if (purged > 0)
+            {
+                var purgeSlow = new FormMechanic { kind = "slow", trigger = "hit", duration = Mathf.Min(2.4f, .7f * purged), strength = .25f };
+                Status(owner, skill, ranged, purgeSlow, target, at);
+                onTrigger?.Invoke($"破魔驱散({purged})");
+            }
+            return;
+        }
+        // Cross-mechanic elemental & status reactions:
+        if (effect.Visual == FormVisual.slow && set.HasVisual(FormVisual.conductive, now))
+        {
+            effect = new FormMechanic { kind = "chill", trigger = effect.trigger, duration = Mathf.Max(2f, effect.duration), strength = .30f };
+        }
+        if (effect.Visual == FormVisual.chill && set.HasVisual(FormVisual.conductive, now))
+        {
+            set.RemoveVisual(FormVisual.conductive, StopStatus);
+            set.RemoveVisual(FormVisual.chill, StopStatus);
+            var instantFreeze = new FormMechanic { kind = "freeze", trigger = effect.trigger, duration = 1.4f };
+            onTrigger?.Invoke("水冰瞬冻");
+            Status(owner, skill, ranged, instantFreeze, target, at);
+            return;
+        }
+        if (effect.Visual == FormVisual.burn && (set.HasVisual(FormVisual.conductive, now) || set.HasVisual(FormVisual.freeze, now)))
+        {
+            set.RemoveVisual(FormVisual.conductive, StopStatus);
+            set.RemoveVisual(FormVisual.freeze, StopStatus);
+            Flash(owner, skill, ranged, FormVisual.cleanse, at, duration: .35f, target: target);
+            onTrigger?.Invoke("冰火互消");
+            return;
+        }
+        if (effect.Visual == FormVisual.conductive)
+        {
+            set.RemoveVisual(FormVisual.oiled, StopStatus);
+            if (set.RemoveVisual(FormVisual.burn, StopStatus) > 0)
+            {
+                Flash(owner, skill, ranged, FormVisual.cleanse, at, duration: .35f, target: target);
+                onTrigger?.Invoke("水火扑灭");
+                return;
+            }
+        }
+        if (effect.Visual == FormVisual.burn && set.HasVisual(FormVisual.oiled, now) && !inReaction)
+        {
+            set.RemoveVisual(FormVisual.oiled, StopStatus);
+            DetonateOil(owner, skill, ranged, at);
+        }
         var entry = set.Apply(effect, owner, now, Team(owner));
+        if (effect.Visual == FormVisual.chill && entry.Stacks >= 3)
+        {
+            set.RemoveVisual(FormVisual.chill, StopStatus);
+            var stackFreeze = new FormMechanic { kind = "freeze", trigger = effect.trigger, duration = 1.4f };
+            onTrigger?.Invoke("霜寒冰封");
+            Status(owner, skill, ranged, stackFreeze, target, at);
+            return;
+        }
         if (effect.Visual is FormVisual.bomb or FormVisual.recall && entry.VisualId != 0)
             return;
         entry.Skill = skill;
         entry.Ranged = ranged;
         if (entry.VisualId == 0)
             entry.VisualId = Next();
+        if (effect.Visual is FormVisual.silence or FormVisual.freeze or FormVisual.stasis)
+        {
+            if (FindActor(actors(), target, out Actor silencedActor) && silencedActor.Player != null)
+                silencedActor.Player.InterruptWorkshopCast();
+        }
+        if (effect.Visual == FormVisual.tether)
+        {
+            entry.Anchor = at;
+            float tetherRadius = effect.radius > 0f ? effect.radius : 3.2f;
+            Send(new FormVfxEvent { Id = entry.VisualId, Kind = FormVisual.tether, Point = at, Radius = tetherRadius,
+                Duration = (float)(entry.Until - now), Target = target, Owner = OwnerId(owner), Form = FormId(owner), Ranged = ranged });
+            return;
+        }
+        if (effect.Visual == FormVisual.fear)
+        {
+            entry.Anchor = owner.Player != null && owner.Player.IsSpawned ? owner.Player.TrialPosition : at;
+        }
+        if (effect.Visual == FormVisual.soul_link && entry.LinkedActorId == 0)
+        {
+            entry.LinkedActorId = owner.Id;
+        }
         if (effect.Visual == FormVisual.recall)
         {
             entry.Anchor = at;
             entry.AnchorHealth = actorHealth;
-            Send(new FormVfxEvent { Id = entry.VisualId, Kind = FormVisual.recall, Point = at, Radius = .55f,
+            Send(new FormVfxEvent { TdTeam = owner.Team, TdUltimate = owner.TdUltimate, Id = entry.VisualId, Kind = FormVisual.recall, Point = at, Radius = .55f,
                 Duration = (float)(entry.Until - now), Target = NoActor, Owner = OwnerId(owner), Form = FormId(owner), Ranged = ranged });
             return;
         }
-        Send(new FormVfxEvent { Id = entry.VisualId, Kind = effect.Visual, Point = at,
-            Radius = effect.Visual == FormVisual.bomb ? effect.radius : 0f,
+        Send(new FormVfxEvent { TdTeam = owner.Team, TdUltimate = owner.TdUltimate, Id = entry.VisualId, Kind = effect.Visual, Point = at,
+            Radius = effect.Visual is FormVisual.bomb or FormVisual.magnetize or FormVisual.contagion ? effect.radius : 0f,
             Duration = (float)(entry.Until - now), Target = target, Owner = OwnerId(owner), Form = FormId(owner), Ranged = ranged });
+    }
+
+    private void DetonateOil(Caster owner, FormAttack skill, bool ranged, Vector2 center)
+    {
+        if (inReaction) return;
+        inReaction = true;
+        try
+        {
+            onTrigger?.Invoke("油火爆燃");
+            var fireBlast = new FormMechanic { kind = "blast", trigger = "hit", radius = 2.4f, damage = 22f };
+            CreateField(owner, skill ?? PassiveHostSkill, ranged, fireBlast, center, Vector2.right);
+            var fireZone = new FormMechanic { kind = "pulse", trigger = "hit", radius = 2.1f, damage = 5f, interval = .5f, duration = 2.5f };
+            CreateField(owner, skill ?? PassiveHostSkill, ranged, fireZone, center, Vector2.right);
+        }
+        finally { inReaction = false; }
     }
 
     internal void Trigger(NetworkFox owner, FormAttack skill, bool ranged, string trigger,
         Vector2 point, Vector2 direction, ulong target = NoActor, Cast cast = null, float hitDamage = 0f,
         float targetHpRatio = -1f, ulong hitActorId = NoActor)
+        => Trigger(FromPlayer(owner), skill, ranged, trigger, point, direction, target, cast, hitDamage, targetHpRatio, hitActorId);
+
+    internal void Trigger(Caster owner, FormAttack skill, bool ranged, string trigger,
+        Vector2 point, Vector2 direction, ulong target = NoActor, Cast cast = null, float hitDamage = 0f,
+        float targetHpRatio = -1f, ulong hitActorId = NoActor)
     {
         if (skill?.effects == null) return;
-        ulong casterId = CasterId(owner);
+        ulong casterId = owner.Id;
         foreach (FormMechanic effect in skill.effects)
         {
             if (effect == null || effect.IsAllyShield)
                 continue;
+            if (skill.IsTrackedHeal(effect))
+            {
+                if (trigger == "ally") ExecuteEffect(owner, skill, ranged, effect, point, direction, target, cast, hitDamage);
+                continue;
+            }
             bool matches = effect.trigger == trigger;
             if (!matches && trigger == "hit")
             {
@@ -472,10 +788,13 @@ internal sealed class FormCombatWorld
     }
 
     internal void TriggerPassive(NetworkFox owner, string triggerKind, Vector2 point, Vector2 direction, ulong casterIdOverride = NoActor)
+        => TriggerPassive(FromPlayer(owner), triggerKind, point, direction, casterIdOverride);
+
+    internal void TriggerPassive(Caster owner, string triggerKind, Vector2 point, Vector2 direction, ulong casterIdOverride = NoActor)
     {
-        FormMechanic[] passives = owner != null ? owner.EquippedCombat?.WorkshopPassives : scope == 3 ? previewPassives?.Invoke() : null;
+        FormMechanic[] passives = Passives(owner);
         if (passives == null || passives.Length == 0) return;
-        ulong casterId = casterIdOverride != NoActor ? casterIdOverride : CasterId(owner);
+        ulong casterId = casterIdOverride != NoActor ? casterIdOverride : owner.Id;
         double at = now;
         bool announced = false;
         Vector2 heading = direction.sqrMagnitude > .0001f ? direction.normalized : Vector2.right;
@@ -504,8 +823,11 @@ internal sealed class FormCombatWorld
     }
 
     internal void NotifyDamaged(NetworkFox victim, ulong victimId, Vector2 position, float health, float maxHealth, bool enemyHit)
+        => NotifyDamaged(FromPlayer(victim), victimId, position, health, maxHealth, enemyHit);
+
+    internal void NotifyDamaged(Caster victim, ulong victimId, Vector2 position, float health, float maxHealth, bool enemyHit)
     {
-        FormMechanic[] passives = victim != null ? victim.EquippedCombat?.WorkshopPassives : scope == 3 ? previewPassives?.Invoke() : null;
+        FormMechanic[] passives = Passives(victim);
         if (passives == null || passives.Length == 0 || health <= 0f) return;
         double at = now;
         float hpRatio = maxHealth > 0f ? health / maxHealth : 1f;
@@ -545,14 +867,14 @@ internal sealed class FormCombatWorld
         _ => triggerKind
     };
 
-    private void ExecuteEffect(NetworkFox owner, FormAttack skill, bool ranged, FormMechanic effect,
+    private void ExecuteEffect(Caster owner, FormAttack skill, bool ranged, FormMechanic effect,
         Vector2 point, Vector2 direction, ulong target, Cast cast, float hitDamage)
     {
         if (effect.IsPact)
         {
             if (effect.Visual == FormVisual.bloodpact)
             {
-                if (FindActor(actors(), CasterId(owner), out Actor caster))
+                if (FindActor(actors(), owner.Id, out Actor caster))
                 {
                     selfSacrifice?.Invoke(caster, effect.strength);
                     Flash(owner, skill, ranged, FormVisual.bloodpact, caster.Position, duration: .46f, target: caster.Id);
@@ -571,19 +893,19 @@ internal sealed class FormCombatWorld
             }
             else if (effect.Visual == FormVisual.vulnerable)
             {
-                if (FindActor(actors(), CasterId(owner), out Actor caster))
+                if (FindActor(actors(), owner.Id, out Actor caster))
                     Status(owner, skill, ranged, effect, caster.Id, caster.Position);
             }
             else if (effect.Visual == FormVisual.friendlyfire)
             {
-                if (FindActor(actors(), CasterId(owner), out Actor caster))
+                if (FindActor(actors(), owner.Id, out Actor caster))
                     Flash(owner, skill, ranged, FormVisual.friendlyfire, caster.Position, duration: .36f, target: caster.Id);
             }
             return;
         }
         if (effect.Visual == FormVisual.drain)
         {
-            if (hitDamage > 0f && FindActor(actors(), CasterId(owner), out Actor caster))
+            if (hitDamage > 0f && FindActor(actors(), owner.Id, out Actor caster))
             {
                 float heal = hitDamage * effect.strength;
                 if (UsesCompetitiveLimits(owner)) heal = Mathf.Min(heal, CompetitiveLimits.DrainHeal);
@@ -595,23 +917,48 @@ internal sealed class FormCombatWorld
         }
         if (effect.Visual == FormVisual.recall)
         {
-            if (FindActor(actors(), CasterId(owner), out Actor caster))
+            if (FindActor(actors(), owner.Id, out Actor caster))
                 Status(owner, skill, ranged, effect, caster.Id, caster.Position, caster.Health);
             return;
         }
         if (effect.Visual == FormVisual.bomb && effect.target == "self")
         {
-            if (FindActor(actors(), CasterId(owner), out Actor caster))
+            if (FindActor(actors(), owner.Id, out Actor caster))
                 Status(owner, skill, ranged, effect, caster.Id, caster.Position);
+            return;
+        }
+        if (effect.Visual is FormVisual.reflect or FormVisual.stealth or FormVisual.thorns
+            || (effect.Visual is FormVisual.stasis or FormVisual.magnetize or FormVisual.soul_link && effect.target == "self"))
+        {
+            if (FindActor(actors(), owner.Id, out Actor caster))
+                Status(owner, skill, ranged, effect, caster.Id, caster.Position);
+            return;
+        }
+        if (effect.Visual == FormVisual.taunt && (target == NoActor || effect.trigger is "release" or "onDodge" or "onShieldBreak" or "lowSelfHp" or "onHurtN" or "onKill"))
+        {
+            if (FindActor(actors(), owner.Id, out Actor caster))
+            {
+                float radius = effect.radius > 0f ? effect.radius : 4.5f;
+                foreach (Actor enemy in actors())
+                    if (Eligible(enemy, owner) && InArea(caster.Position, radius, enemy.Position, enemy.Radius))
+                        Status(owner, skill, ranged, effect, enemy.Id, enemy.Position);
+                Flash(owner, skill, ranged, FormVisual.taunt, caster.Position, radius, .45f, caster.Id);
+            }
             return;
         }
         if (effect.IsPositionEffect)
             Move(owner, skill, ranged, effect, target, direction, cast);
         else if (effect.IsField)
             CreateField(owner, skill, ranged, effect, point, direction);
+        else if (effect.Visual == FormVisual.heal && scope == TdScope &&
+                 (target != NoActor || skill.IsTrackedHeal(effect) || effect.trigger is "impact" or "hit" or "onKill" or "everyN" or "lowTargetHp"))
+        {
+            HealArea(owner, point, effect.radius, effect.HealAmount);
+            Flash(owner, skill, ranged, FormVisual.heal, point, effect.radius, .65f);
+        }
         else if (effect.Visual is FormVisual.shield or FormVisual.cleanse or >= FormVisual.heal and <= FormVisual.quick)
         {
-            if (!FindActor(actors(), CasterId(owner), out Actor caster)) return;
+            if (!FindActor(actors(), owner.Id, out Actor caster)) return;
             if (effect.Visual == FormVisual.heal)
             {
                 HealArea(owner, caster.Position, effect.radius, effect.HealAmount);
@@ -622,7 +969,7 @@ internal sealed class FormCombatWorld
                 float radius = effect.radius > 0f ? effect.radius : ArenaSupportRules.BuffRadius;
                 foreach (Actor ally in AlliesInArea(owner, caster.Position, radius))
                 {
-                    if (arenaBuff != null) arenaBuff(owner, ally, effect);
+                    if (arenaBuff != null) arenaBuff(owner.Player, ally, effect);
                     else Status(owner, skill, ranged, effect, ally.Id, ally.Position);
                 }
             }
@@ -633,10 +980,13 @@ internal sealed class FormCombatWorld
     }
 
     internal void HealArea(NetworkFox owner, Vector2 center, float radius, float amount)
+        => HealArea(FromPlayer(owner), center, radius, amount);
+
+    internal void HealArea(Caster owner, Vector2 center, float radius, float amount)
     {
         foreach (Actor actor in AlliesInArea(owner, center, radius))
         {
-            if (actor.Id != CasterId(owner) && !clear(center, actor.Position)) continue;
+            if (actor.Id != owner.Id && !clear(center, actor.Position)) continue;
             healActor?.Invoke(actor, amount);
             if (scope == 3)
                 Flash(owner, null, false, FormVisual.heal, actor.Position, duration: .65f, target: actor.Id);
@@ -644,11 +994,14 @@ internal sealed class FormCombatWorld
     }
 
     internal IEnumerable<Actor> AlliesInArea(NetworkFox owner, Vector2 center, float radius)
+        => AlliesInArea(FromPlayer(owner), center, radius);
+
+    internal IEnumerable<Actor> AlliesInArea(Caster owner, Vector2 center, float radius)
     {
         int team = Team(owner);
         float radiusSquared = radius * radius;
         foreach (Actor actor in actors())
-            if (actor.Team == team && (actor.Position - center).sqrMagnitude <= radiusSquared)
+            if (actor.Team == team && (scope != TdScope || !IsTdBase(actor.Id) && !actor.Immune) && (actor.Position - center).sqrMagnitude <= radiusSquared)
                 yield return actor;
     }
 
@@ -660,21 +1013,23 @@ internal sealed class FormCombatWorld
         return false;
     }
 
-    private void Move(NetworkFox owner, FormAttack skill, bool ranged, FormMechanic effect, ulong target,
+    private void Move(Caster owner, FormAttack skill, bool ranged, FormMechanic effect, ulong target,
         Vector2 direction, Cast cast)
     {
         if (canStand == null || moveActor == null) return;
         List<Actor> roster = actors();
-        if (!FindActor(roster, CasterId(owner), out Actor caster)) return;
+        if (!FindActor(roster, owner.Id, out Actor caster)) return;
         Actor moved = caster;
         if (effect.target == "hit" && (!FindActor(roster, target, out moved) || moved.Immune || moved.Id == caster.Id))
             return;
+        if (IsStasis(moved.Id)) return;
+        if (scope == TdScope && IsTdBase(moved.Id)) return;
         bool limited = moved.Team != caster.Team && UsesCompetitiveLimits(owner);
         var pair = (caster.Id, moved.Id);
         if (limited && displacementRecovery.TryGetValue(pair, out double ready) && ready > now) return;
         if (effect.Visual == FormVisual.swap)
         {
-            if (cast == null || cast.Swapped) return;
+            if (cast == null || cast.Swapped || IsStasis(caster.Id)) return;
             Vector2 offset = moved.Position - caster.Position;
             float distance = offset.magnitude;
             if (distance < moved.Radius + caster.Radius ||
@@ -685,6 +1040,8 @@ internal sealed class FormCombatWorld
             cast.Swapped = true;
             moveActor(caster, moved.Position);
             moveActor(moved, caster.Position);
+            EnforceTether(caster, moved.Position);
+            EnforceTether(moved, caster.Position);
             if (limited) displacementRecovery[pair] = now + WorkshopBudget.MovementRecovery;
             Flash(owner, skill, ranged, FormVisual.swap, caster.Position, duration: .48f, direction: offset);
             return;
@@ -711,9 +1068,26 @@ internal sealed class FormCombatWorld
         Vector2 destination = moved.Position + heading * ledge;
         if (ledge <= .025f || !Free(roster, moved, destination)) return;
         moveActor(moved, destination);
+        EnforceTether(moved, destination);
         if (limited) displacementRecovery[pair] = now + WorkshopBudget.MovementRecovery;
         Flash(owner, skill, ranged, FormVisual.blink, moved.Position, duration: .38f,
             direction: destination - moved.Position);
+    }
+
+    private bool EnforceTether(Actor actor, Vector2 position)
+    {
+        if (moveActor == null || !statuses.TryGetValue(actor.Id, out FormStatusSet set)) return false;
+        if (!set.TryGetTether(now, out FormStatusSet.Entry tether)) return false;
+        float radius = tether.Effect.radius > 0f ? tether.Effect.radius : 3.2f;
+        if ((position - tether.Anchor).sqrMagnitude <= radius * radius) return false;
+        Vector2 anchor = tether.Anchor;
+        moveActor(actor, anchor);
+        set.RemoveVisual(FormVisual.tether, StopStatus);
+        var punishRoot = new FormMechanic { kind = "root", trigger = "hit", duration = 1.0f };
+        Status(tether.Source, tether.Skill ?? PassiveHostSkill, tether.Ranged, punishRoot, actor.Id, anchor);
+        Flash(tether.Source, tether.Skill, tether.Ranged, FormVisual.tether, anchor, radius: .6f, duration: .45f, target: actor.Id, direction: anchor - position);
+        onTrigger?.Invoke("锁链拉回定身");
+        return true;
     }
 
     private bool Free(List<Actor> roster, Actor mover, Vector2 point, ulong ignore = NoActor)
@@ -729,16 +1103,24 @@ internal sealed class FormCombatWorld
     }
 
     internal Vector2 CastPosition(NetworkFox owner, Vector2 fallback)
-        => FindActor(actors(), CasterId(owner), out Actor caster) ? caster.Position : fallback;
+        => CastPosition(FromPlayer(owner), fallback);
 
-    internal float AttackTimeScale(ulong actor) => ArenaSupportRules.TimeScale(Bonus(actor, FormVisual.quick));
+    internal Vector2 CastPosition(Caster owner, Vector2 fallback)
+        => FindActor(actors(), owner.Id, out Actor caster) ? caster.Position : fallback;
+
+    internal float AttackTimeScale(ulong actor)
+    {
+        float quickScale = ArenaSupportRules.TimeScale(Bonus(actor, FormVisual.quick));
+        float chill = statuses.TryGetValue(actor, out FormStatusSet set) ? set.ChillFactor(now) : 0f;
+        return quickScale * (1f + chill);
+    }
     internal float Power(ulong actor) => 1f + Bonus(actor, FormVisual.power);
 
     private float Bonus(ulong actor, FormVisual kind)
         => statuses.TryGetValue(actor, out FormStatusSet set) ? set.Bonus(kind, now) : 0f;
 
-    private void CreateField(NetworkFox owner, FormAttack skill, bool ranged, FormMechanic effect,
-        Vector2 point, Vector2 direction)
+    private void CreateField(Caster owner, FormAttack skill, bool ranged, FormMechanic effect,
+        Vector2 point, Vector2 direction, bool isExternalSpell = false, byte forcedTeam = 0)
     {
         if (effect.Visual == FormVisual.trap)
         {
@@ -746,7 +1128,7 @@ internal sealed class FormCombatWorld
             for (int i = 0; i < fields.Count; i++)
             {
                 FormField existing = fields[i];
-                if (existing.Effect.Visual != FormVisual.trap || existing.Owner != owner || existing.Ends <= now) continue;
+                if (existing.Effect.Visual != FormVisual.trap || existing.Owner.Id != owner.Id || existing.Ends <= now) continue;
                 if (oldest < 0) oldest = i;
                 owned++;
             }
@@ -759,7 +1141,8 @@ internal sealed class FormCombatWorld
         bool blast = effect.Visual == FormVisual.blast;
         float life = blast ? ExplosionLifetime : effect.duration;
         var field = new FormField { Owner = owner, Effect = effect, Skill = skill, Origin = point, Direction = direction,
-            Started = now, Ends = now + life, VisualId = Next(), Ranged = ranged };
+            Started = now, Ends = now + life, VisualId = Next(), Ranged = ranged,
+            IsExternalSpell = isExternalSpell, ForcedTeam = forcedTeam };
         if (effect.Visual == FormVisual.moving)
         {
             float distance = skill.fieldOnly ? AreaTravel(point, direction, effect.duration)
@@ -767,7 +1150,7 @@ internal sealed class FormCombatWorld
             field.Direction = direction * (distance / effect.duration);
         }
         field.Next = now + (effect.Visual is FormVisual.moving or FormVisual.pulse or FormVisual.pull ? effect.interval : 0f);
-        Send(new FormVfxEvent { Id = field.VisualId, Kind = effect.Visual,
+        Send(new FormVfxEvent { TdTeam = owner.Team, TdUltimate = owner.TdUltimate, Id = field.VisualId, Kind = effect.Visual,
             Point = point, Direction = field.Direction, Radius = field.OuterRadius,
             Duration = life, Target = NoActor, Owner = OwnerId(owner), Ranged = ranged,
             TrapTeam = effect.Visual == FormVisual.trap ? Team(owner) : (byte)0,
@@ -784,13 +1167,13 @@ internal sealed class FormCombatWorld
     internal float HealingMultiplier(ulong actor)
         => statuses.TryGetValue(actor, out FormStatusSet set) ? set.HealingMultiplier(now) : 1f;
 
-    internal float AdjustDamage(ulong victim, float value, bool direct, float multiplier = 1f, byte attackerTeam = 0)
+    internal float AdjustDamage(ulong victim, float value, bool direct, float multiplier = 1f, byte attackerTeam = 0, bool isBlast = false)
     {
         if (!statuses.TryGetValue(victim, out FormStatusSet set))
             return value * multiplier;
-        float result = set.Damage(value, now, direct, StopStatus, out bool shieldBroken, multiplier, attackerTeam);
+        float result = set.Damage(value, now, direct, StopStatus, out bool shieldBroken, multiplier, attackerTeam, isBlast);
         if (shieldBroken && FindActor(actors(), victim, out Actor actor))
-            TriggerPassive(actor.Player, "onShieldBreak", actor.Position, Vector2.right, actor.Id);
+            TriggerPassive(FromActor(actor), "onShieldBreak", actor.Position, Vector2.right, actor.Id);
         return result;
     }
 
@@ -799,8 +1182,8 @@ internal sealed class FormCombatWorld
         double at = now;
         float factor = statuses.TryGetValue(actor, out FormStatusSet set) ? set.Movement(at) : 1f;
         foreach (FormField field in fields)
-            if (field.Effect.Visual == FormVisual.ground && field.Ends > at && (field.Owner != null || scope == 3)
-                && Team(field.Owner) != team && InArea(field.Origin, field.Effect.radius, point, radius)
+            if (field.Effect.Visual == FormVisual.ground && field.Ends > at && (field.Owner.Player != null || field.IsExternalSpell || scope is 3 or TdScope)
+                && FieldTeam(field) != team && InArea(field.Origin, field.Effect.radius, point, radius)
                 && (field.Skill.fieldOnly || clear(field.Origin, point)))
                 factor = Mathf.Min(factor, 1f - field.Effect.strength);
         return factor * (1f + (set?.Bonus(FormVisual.haste, at) ?? 0f));
@@ -809,23 +1192,81 @@ internal sealed class FormCombatWorld
     private static bool InArea(Vector2 origin, float radius, Vector2 target, float targetRadius)
         => (target - origin).sqrMagnitude <= (radius + targetRadius) * (radius + targetRadius);
 
-    private bool Hit(NetworkFox owner, Actor actor, Vector2 point, Vector2 direction, float amount, float push,
+    private bool Hit(Caster owner, Actor actor, Vector2 point, Vector2 direction, float amount, float push,
         bool direct, uint shot = 0, bool damageTick = false)
         => Hit(owner, actor, point, direction, amount, push, direct, out _, out _, shot, damageTick);
 
-    private bool Hit(NetworkFox owner, Actor actor, Vector2 point, Vector2 direction, float amount, float push,
-        bool direct, out float dealt, out bool landed, uint shot = 0, bool damageTick = false)
+    private bool Hit(Caster owner, Actor actor, Vector2 point, Vector2 direction, float amount, float push,
+        bool direct, out float dealt, out bool landed, uint shot = 0, bool damageTick = false, bool isBlast = false)
     {
         dealt = 0f;
         landed = false;
+        if (IsStasis(actor.Id))
+            return true;
+        // A hit earlier in this area or projectile sweep can eliminate an entire slot.
+        if (scope == TdScope && (!SourceActive(owner) || tdTargetActive?.Invoke(actor.Id) == false)) return false;
         if (direct && actor.Player != null && actor.Player.TryFormParry())
             return false;
-        float scaled = AdjustDamage(actor.Id, amount, direct,
-            (scope == 2 && owner != null ? owner.ArenaDamageMultiplier : 1f) * Power(CasterId(owner)),
-            Team(owner));
-        bool survived = damage(owner, actor, point, direction, scaled, push, direct, shot, damageTick);
+        ulong attackerId = owner.Id;
+        float mult = (scope == TdScope ? owner.DamageMultiplier : scope == 2 && owner.Player != null ? owner.Player.ArenaDamageMultiplier : 1f) * Power(attackerId);
+        // Human attackers under taunt deal 50% damage to non-taunter targets.
+        if (owner.Player != null && !owner.Player.IsAiPlayer && TryGetTauntSource(attackerId, out NetworkFox taunter)
+            && actor.Id != taunter.CombatId)
+            mult *= .5f;
+        // Reveal stealthed attacker on first hit (with bonus) and reveal stealthed victim on taking damage.
+        if (direct && attackerId != NoActor && IsStealthed(attackerId))
+            mult *= 1f + ConsumeStealthBonus(attackerId);
+        if (amount > 0f && IsStealthed(actor.Id))
+            ConsumeStealthBonus(actor.Id);
+        float scaled = AdjustDamage(actor.Id, amount, direct, mult, Team(owner), isBlast);
+        bool survived = damage(owner, actor, point, direction, scaled, push, direct, shot, damageTick, amount > 0f);
         landed = survived || (scaled > 0f && !actor.Immune);
         if (landed) dealt = scaled;
+        // Thorns reflection (non-recursive indirect damage back to attacker).
+        if (direct && landed && dealt > 0f && !inReaction && owner.Player != null && actor.Id != attackerId
+            && statuses.TryGetValue(actor.Id, out FormStatusSet victimSet))
+        {
+            float thornsRatio = victimSet.ThornsRatio(now);
+            if (thornsRatio > 0f && FindActor(actors(), attackerId, out Actor attackerActor) && !attackerActor.Immune && !IsStasis(attackerActor.Id))
+            {
+                inReaction = true;
+                try
+                {
+                    float reflectDmg = AdjustDamage(attackerActor.Id, dealt * thornsRatio, false, 1f, (byte)actor.Team);
+                    if (reflectDmg > .1f)
+                    {
+                        damage(FromActor(actor), attackerActor, attackerActor.Position, (attackerActor.Position - actor.Position).normalized,
+                            reflectDmg, 0f, false, 0, true, true);
+                        Flash(actor.Player, null, false, FormVisual.thorns, actor.Position, duration: .32f, target: attackerActor.Id);
+                    }
+                }
+                finally { inReaction = false; }
+            }
+        }
+        // Soul Link damage sharing (non-recursive).
+        if (landed && dealt > 0f && !inReaction && statuses.TryGetValue(actor.Id, out FormStatusSet linkSet)
+            && linkSet.TryGetSoulLink(now, out FormStatusSet.Entry link) && link.LinkedActorId != NoActor && link.LinkedActorId != actor.Id)
+        {
+            if (FindActor(actors(), link.LinkedActorId, out Actor partner) && !partner.Immune && !IsStasis(partner.Id))
+            {
+                float shareRatio = link.Effect.strength > 0f ? link.Effect.strength : .5f;
+                inReaction = true;
+                try
+                {
+                    float shared = AdjustDamage(partner.Id, dealt * shareRatio, false, 1f, Team(owner));
+                    if (shared > .1f)
+                    {
+                        damage(owner, partner, partner.Position, Vector2.zero, shared, 0f, false, 0, true, true);
+                        Flash(owner, null, false, FormVisual.soul_link, actor.Position, duration: .35f, target: partner.Id,
+                            direction: partner.Position - actor.Position);
+                    }
+                }
+                finally { inReaction = false; }
+            }
+        }
+        // Contagion on-death spread.
+        if (landed && !survived && !inReaction)
+            SpreadContagion(actor);
         return survived;
     }
 
@@ -836,19 +1277,24 @@ internal sealed class FormCombatWorld
         if (cast.Ranged && (!cast.AllShotsFired || cast.ActiveShots > 0))
             return;
         cast.BacklashResolved = true;
-        if (!FindActor(actors(), CasterId(cast.Owner), out Actor caster))
+        if (!FindActor(actors(), cast.Owner.Id, out Actor caster))
             return;
         var penalty = new FormMechanic { kind = "whiffbacklash", trigger = "release", target = "self", duration = cast.BacklashDuration };
         Status(cast.Owner, cast.Skill, cast.Ranged, penalty, caster.Id, caster.Position);
-        backlashPenalty?.Invoke(cast.Owner, cast.Ranged, cast.BacklashDuration * .75f);
+        backlashPenalty?.Invoke(cast.Owner.Player, cast.Ranged, cast.BacklashDuration * .75f);
+        tdBacklash?.Invoke(cast.Owner, cast.BacklashDuration * .75f);
     }
 
     internal bool Strike(NetworkFox owner, FormAttack skill, Vector2 point, Vector2 direction, float reach, float scale, Cast cast = null)
+        => Strike(FromPlayer(owner), skill, point, direction, reach, scale, cast);
+
+    internal bool Strike(Caster owner, FormAttack skill, Vector2 point, Vector2 direction, float reach, float scale,
+        Cast cast = null, HashSet<ulong> struck = null, ulong onlyTarget = NoActor)
     {
-        if (owner != null && !clear(owner.TrialPosition, point))
+        if (owner.Player != null && !clear(owner.Player.TrialPosition, point))
             return false;
         bool touched = false;
-        ulong casterId = CasterId(owner);
+        ulong casterId = owner.Id;
         foreach (Actor actor in actors())
         {
             bool ally = IsAlly(actor, owner);
@@ -857,6 +1303,7 @@ internal sealed class FormCombatWorld
             if ((!allySupport && !friendlyHurt && !Eligible(actor, owner)) || !clear(point, actor.Position)
                 || !FormCombatGeometry.HitsFormMelee(actor.Position - point, direction, skill, reach, actor.Radius))
                 continue;
+            if (onlyTarget != NoActor && actor.Id != onlyTarget || struck != null && !struck.Add(actor.Id)) continue;
             touched = true;
             if (allySupport)
                 Trigger(owner, skill, false, "ally", actor.Position, direction, actor.Id, cast);
@@ -898,20 +1345,21 @@ internal sealed class FormCombatWorld
             field.PreviousWaveRadius = radius;
 
         bool friendlyFire = field.Skill?.FriendlyFire == true && kind != FormVisual.pull && kind != FormVisual.ground;
-        ulong ownerId = CasterId(field.Owner);
+        byte fieldTeam = FieldTeam(field);
+        ulong ownerId = field.Owner.Id;
         bool touched = false;
         foreach (Actor actor in inWorld)
         {
             bool canHit = friendlyFire
                 ? !actor.Immune && !(kind == FormVisual.trap && actor.Id == ownerId && time - field.Started < .6d)
-                : Eligible(actor, field.Owner);
+                : (actor.Team != fieldTeam && !actor.Immune);
             if (!canHit || !InArea(center, radius, actor.Position, actor.Radius)
                 || needsClearPath && !clear(center, actor.Position))
                 continue;
             Vector2 offset = actor.Position - center;
             float distance = offset.magnitude;
             float amount = e.damage;
-            if (friendlyFire && actor.Team == Team(field.Owner)) amount *= field.Skill.FriendlyFireCount;
+            if (friendlyFire && actor.Team == fieldTeam) amount *= field.Skill.FriendlyFireCount;
             if (wave)
             {
                 if (distance + actor.Radius < inner || distance >= outer || !field.Hit.Add(actor.Id))
@@ -921,9 +1369,12 @@ internal sealed class FormCombatWorld
 
             if (kind == FormVisual.pull)
             {
+                if (IsStasis(actor.Id)) continue;
+                if (IsStealthed(actor.Id)) ConsumeStealthBonus(actor.Id);
+                if (scope == TdScope && IsTdBase(actor.Id)) continue;
                 float force = Mathf.Min(e.strength, distance);
                 bool limited = UsesCompetitiveLimits(field.Owner);
-                var pair = (CasterId(field.Owner), actor.Id);
+                var pair = (field.Owner.Id, actor.Id);
                 if (limited && displacementRecovery.TryGetValue(pair, out double ready) && ready > now) continue;
                 if (force > .025f && Hit(field.Owner, actor, actor.Position, -offset.normalized, 0f, force, false))
                 {
@@ -934,8 +1385,32 @@ internal sealed class FormCombatWorld
             }
             else
             {
-                bool survived = Hit(field.Owner, actor, actor.Position, offset.normalized, amount, 0f, false, out _, out bool landed,
-                    damageTick: FormVisuals.IsDamageField(kind));
+                bool isBlast = kind == FormVisual.blast;
+                bool survived = Hit(field.Owner, actor, actor.Position, offset.normalized, amount, 0f, false, out float dealt, out bool landed,
+                    damageTick: FormVisuals.IsDamageField(kind), isBlast: isBlast);
+                // Oiled + Blast -> Oil detonation!
+                if (isBlast && landed && !inReaction && statuses.TryGetValue(actor.Id, out FormStatusSet oilSet) && oilSet.HasVisual(FormVisual.oiled, now))
+                {
+                    oilSet.RemoveVisual(FormVisual.oiled, StopStatus);
+                    DetonateOil(field.Owner, field.Skill, field.Ranged, actor.Position);
+                }
+                // Conductive + Pulse -> Chain lightning bounce (60% damage to nearby conductive actors within 4 grids).
+                if (kind == FormVisual.pulse && landed && dealt > 0f && !inReaction && statuses.TryGetValue(actor.Id, out FormStatusSet condSet) && condSet.HasVisual(FormVisual.conductive, now))
+                {
+                    inReaction = true;
+                    try
+                    {
+                        foreach (Actor other in inWorld)
+                        {
+                            if (other.Id == actor.Id || !Eligible(other, field.Owner) || !statuses.TryGetValue(other.Id, out FormStatusSet oSet) || !oSet.HasVisual(FormVisual.conductive, now))
+                                continue;
+                            if ((other.Position - actor.Position).sqrMagnitude > 16f) continue;
+                            Hit(field.Owner, other, other.Position, (other.Position - actor.Position).normalized, dealt * .6f, 0f, false, damageTick: true);
+                            Flash(field.Owner, field.Skill, field.Ranged, FormVisual.conductive, actor.Position, duration: .28f, target: other.Id, direction: other.Position - actor.Position);
+                        }
+                    }
+                    finally { inReaction = false; }
+                }
                 if (landed && !survived && actor.Team != Team(field.Owner) && field.Effect.trigger != "onKill")
                 {
                     if (field.Skill != null && field.Skill != PassiveHostSkill)
@@ -949,17 +1424,20 @@ internal sealed class FormCombatWorld
     }
 
     internal bool TryReleaseField(NetworkFox owner, FormAttack skill, Vector2 aim, Vector2 direction, Cast cast = null)
+        => TryReleaseField(FromPlayer(owner), skill, aim, direction, cast);
+
+    internal bool TryReleaseField(Caster owner, FormAttack skill, Vector2 aim, Vector2 direction, Cast cast = null)
     {
         if (!skill.fieldOnly)
             return false;
 
-        Vector2 from = owner != null ? owner.TrialPosition : CastPosition(null, aim);
+        Vector2 from = owner.Player != null ? owner.Player.TrialPosition : CastPosition(owner, aim);
         Vector2 origin = from;
         if (skill.fieldAtAim)
         {
             Vector2 offset = aim - from;
             float distance = offset.magnitude;
-            if (cast != null || owner == null) distance = Mathf.Min(skill.distance, distance);
+            if (cast != null || owner.Player == null) distance = Mathf.Min(skill.distance, distance);
             Vector2 heading = offset.normalized;
             origin += heading * AreaTravel(from, heading, distance);
         }
@@ -969,6 +1447,7 @@ internal sealed class FormCombatWorld
 
     private float AreaTravel(Vector2 from, Vector2 direction, float distance)
     {
+        if (scope == TdScope) return travel(from, direction, distance, 0f);
         if (areaBounds == null) return distance;
         Rect field = areaBounds();
         if (Mathf.Abs(direction.x) > .00001f)
@@ -978,35 +1457,71 @@ internal sealed class FormCombatWorld
         return Mathf.Max(0f, distance);
     }
 
+    internal void FireAsActor(ulong casterId, byte team, FormAttack skill, Vector2 origin, Vector2 aim, Vector2 direction)
+    {
+        if (skill == null || skill.fieldOnly) return;
+        float limit = skill.limitedRange ? skill.distance : 100f;
+        if (skill.aimedImpact) limit = Mathf.Min(limit, Vector2.Distance(origin, aim));
+        bool blinded = casterId != NoActor && IsBlinded(casterId);
+        if (blinded)
+        {
+#if COMBAT_SIMULATION
+            float spread = (float)(System.Random.Shared.NextDouble() * 36.0 - 18.0);
+#else
+            float spread = UnityEngine.Random.Range(-18f, 18f);
+#endif
+            direction = FormCombatGeometry.Rotate(direction, spread);
+        }
+        if (Spawn(new Caster(casterId, team), skill, origin, direction, limit, 1f, 0, default, disableTracking: blinded, forcedTeam: team, forcedCasterId: casterId))
+            return;
+        Trigger(new Caster(casterId, team), skill, true, "impact", origin, direction);
+    }
+
     internal void Fire(NetworkFox owner, FormAttack skill, Vector2 origin, Vector2 aim, Vector2 direction, Cast cast = null)
+        => Fire(FromPlayer(owner), skill, origin, aim, direction, cast);
+
+    internal void Fire(Caster owner, FormAttack skill, Vector2 origin, Vector2 aim, Vector2 direction, Cast cast = null)
     {
         if (skill.fieldOnly)
             return;
         float limit = skill.limitedRange ? skill.distance : 100f;
         if (skill.aimedImpact)
             limit = Mathf.Min(limit, Vector2.Distance(origin, aim));
-        if (owner != null && !clear(owner.TrialPosition, origin))
+        if (owner.Player != null && !clear(owner.Player.TrialPosition, origin))
         {
-            origin = owner.TrialPosition;
+            origin = owner.Player.TrialPosition;
             direction = (aim - origin).sqrMagnitude > .001f ? (aim - origin).normalized : direction;
         }
-        if (!Spawn(owner, skill, origin, direction, limit, 1, 0, FormId(owner), cast: cast))
+        bool blinded = owner.Id != NoActor && IsBlinded(owner.Id);
+        if (blinded)
+        {
+#if COMBAT_SIMULATION
+            float spread = (float)(System.Random.Shared.NextDouble() * 36.0 - 18.0);
+#else
+            float spread = UnityEngine.Random.Range(-18f, 18f);
+#endif
+            direction = FormCombatGeometry.Rotate(direction, spread);
+        }
+        if (!Spawn(owner, skill, origin, direction, limit, 1, 0, FormId(owner), cast: cast, disableTracking: blinded))
             Trigger(owner, skill, true, "impact", origin, direction, cast: cast);
     }
 
-    private bool Spawn(NetworkFox owner, FormAttack skill, Vector2 point, Vector2 direction, float limit,
-        float scale, int stage, FixedString128Bytes form, HashSet<ulong> inherited = null, Cast cast = null)
+    private bool Spawn(Caster owner, FormAttack skill, Vector2 point, Vector2 direction, float limit,
+        float scale, int stage, FixedString128Bytes form, HashSet<ulong> inherited = null, Cast cast = null,
+        bool disableTracking = false, byte forcedTeam = 0, ulong forcedCasterId = 0)
     {
         float distance = travel(point, direction, limit, skill.radius);
-        if (distance <= .01f && !skill.TracksTargets)
+        if (distance <= .01f && (!skill.TracksTargets || disableTracking))
             return false;
-        var shot = new Projectile { Owner = owner, Form = form, Skill = skill, Id = Next(), Point = point,
+        var shot = new Projectile { Owner = owner, ForcedTeam = forcedTeam, ForcedCasterId = forcedCasterId,
+            Form = form, Skill = skill, Id = Next(), Point = point,
             Direction = direction, Remaining = distance, Scale = scale, Stage = stage,
             ReleasedAt = now, Cast = cast, ReturnBudget = Mathf.Clamp(skill.distance * 2f, 2f, 30f),
+            TrackingEnded = disableTracking,
             AllyShield = Array.Find(skill.effects, static effect => effect.IsAllyShield) };
         if (inherited != null)
             shot.Hit.UnionWith(inherited);
-        if (skill.TracksTargets)
+        if (skill.TracksTargets && !disableTracking)
         {
             // Enemy rounds keep the shooter's aim; only friendly support snaps toward its recipient.
             shot.Remaining = limit;
@@ -1024,16 +1539,16 @@ internal sealed class FormCombatWorld
     private void ShowShot(Projectile shot)
     {
         float duration = shot.Remaining / shot.Skill.speed;
-        Send(new FormVfxEvent { Id = shot.Id, Channel = 2, Kind = shot.Skill.FlightVisual, Point = shot.Point, Direction = shot.Direction,
+        Send(new FormVfxEvent { TdTeam = shot.Owner.Team, TdUltimate = shot.Owner.TdUltimate, Id = shot.Id, Channel = 2, Kind = shot.Skill.FlightVisual, Point = shot.Point, Direction = shot.Direction,
             Radius = shot.Skill.radius, Duration = duration, Speed = shot.Skill.speed, AngularSpeed = shot.AngularSpeed,
-            Facing = shot.Owner != null ? shot.Owner.CombatFacing(shot.Direction) : (byte)0,
+            Facing = shot.Owner.Player != null ? shot.Owner.Player.CombatFacing(shot.Direction) : (byte)0,
             Target = shot.TrackingTarget, Owner = OwnerId(shot.Owner), Ranged = true, Form = shot.Form });
         shot.DisplayAt = now + (shot.Skill.FlightVisual == FormVisual.@return && shot.Stage != 0
             ? ReturnVisualInterval : .09d);
     }
 
-    private static Actor? Nearest(List<Actor> inWorld, NetworkFox owner, Vector2 point,
-        HashSet<ulong> excluded, Func<Actor, NetworkFox, bool> eligible, Func<Vector2,Vector2,bool> line)
+    private static Actor? Nearest(List<Actor> inWorld, Caster owner, Vector2 point,
+        HashSet<ulong> excluded, Func<Actor, Caster, bool> eligible, Func<Vector2,Vector2,bool> line)
     {
         Actor? best = null;
         float distance = 7f * 7f;
@@ -1064,8 +1579,8 @@ internal sealed class FormCombatWorld
     private bool AimReturn(Projectile shot)
     {
         Vector2 casterPosition;
-        if (!shot.Skill.TracksSelf && shot.Owner != null) casterPosition = shot.Owner.TrialPosition;
-        else if (FindActor(actors(), CasterId(shot.Owner), out Actor caster)) casterPosition = caster.Position;
+        if (!shot.Skill.TracksSelf && shot.Owner.Player != null) casterPosition = shot.Owner.Player.TrialPosition;
+        else if (FindActor(actors(), shot.Owner.Id, out Actor caster)) casterPosition = caster.Position;
         else return false;
         Vector2 back = casterPosition - shot.Point;
         float distance = back.magnitude;
@@ -1083,7 +1598,7 @@ internal sealed class FormCombatWorld
     }
 
     private bool TrackingEligible(Projectile shot, Actor actor)
-        => !shot.Hit.Contains(actor.Id) && (shot.Skill.TracksAllies
+        => !shot.Hit.Contains(actor.Id) && !IsStealthed(actor.Id) && (shot.Skill.TracksAllies
             ? IsAlly(actor, shot.Owner) : Eligible(actor, shot.Owner)) && clear(shot.Point, actor.Position);
 
     private void AimTrackingShot(Projectile shot, List<Actor> inWorld, float dt, bool released = false)
@@ -1214,7 +1729,7 @@ internal sealed class FormCombatWorld
                     return false;
             return true;
         }
-        if (shot.Owner == null ? scope != 3 : !shot.Owner.IsSpawned)
+        if (shot.ForcedTeam == 0 && !SourceActive(shot.Owner))
         {
             Stop(shot.Id, 3);
             return false;
@@ -1239,6 +1754,21 @@ internal sealed class FormCombatWorld
             if (shot.TrackingTarget != previousTarget || now >= shot.DisplayAt)
                 ShowShot(shot);
         }
+        // Magnetize: bend nearby enemy projectiles toward any magnetized actor.
+        ulong shotCasterId = ShotCasterId(shot);
+        foreach (Actor mag in inWorld)
+        {
+            if (mag.Immune || !statuses.TryGetValue(mag.Id, out FormStatusSet mSet) || !mSet.IsMagnetized(now, out float magRadius))
+                continue;
+            if (!ShotEligible(mag, shot) && mag.Id != shotCasterId) continue;
+            if (mag.Id == shotCasterId) continue;
+            Vector2 toMag = mag.Position - shot.Point;
+            float distSq = toMag.sqrMagnitude;
+            if (distSq <= .04f || distSq > magRadius * magRadius) continue;
+            float angle = Vector2.SignedAngle(shot.Direction, toMag.normalized);
+            float maxTurn = 260f * dt;
+            shot.Direction = FormCombatGeometry.Rotate(shot.Direction, Mathf.Clamp(angle, -maxTurn, maxTurn));
+        }
         float pathStep = Mathf.Min(shot.Remaining, shot.Skill.speed * dt);
         Vector2 startDirection = shot.Direction;
         float motionTime = pathStep / shot.Skill.speed;
@@ -1252,17 +1782,20 @@ internal sealed class FormCombatWorld
         var contacts = new List<(Actor Actor, float Distance)>();
         foreach (Actor actor in inWorld)
             if ((flight != FormVisual.@return || shot.Hit.Count < 4)
-                && (Eligible(actor, shot.Owner)
-                    || (shot.Skill.HasAllyEffects || shot.Skill.FriendlyFire && !actor.Immune) && IsAlly(actor, shot.Owner))
+                && (ShotEligible(actor, shot)
+                    || (shot.Skill.HasAllyEffects || shot.Skill.FriendlyFire && !actor.Immune) && ShotIsAlly(actor, shot))
                 && !shot.Hit.Contains(actor.Id)
                 && FormCombatGeometry.TryBulletContact(actor.Position - shot.Point, shot.Direction, step,
                     actor.Radius + shot.Skill.radius, out float distance) && clear(shot.Point, actor.Position))
                 contacts.Add((actor, distance));
-        contacts.Sort(static (a, b) => a.Distance.CompareTo(b.Distance));
+        if (scope == TdScope)
+            contacts.Sort(static (a, b) => a.Distance == b.Distance ? a.Actor.Id.CompareTo(b.Actor.Id) : a.Distance.CompareTo(b.Distance));
+        else
+            contacts.Sort(static (a, b) => a.Distance.CompareTo(b.Distance));
         foreach (var contact in contacts)
         {
             Actor actor = contact.Actor;
-            if (shot.Skill.HasAllyEffects && IsAlly(actor, shot.Owner))
+            if (shot.Skill.HasAllyEffects && ShotIsAlly(actor, shot))
             {
                 shot.Point += shot.Direction * contact.Distance;
                 if (shot.AllyShield != null) Status(shot.Owner, shot.Skill, true, shot.AllyShield, actor.Id, actor.Position);
@@ -1270,9 +1803,30 @@ internal sealed class FormCombatWorld
                 Finish(shot, shot.Cast != null);
                 return false;
             }
+            // Reflect: flip projectile owner/team & direction without dealing damage.
+            if (!ShotIsAlly(actor, shot)
+                && statuses.TryGetValue(actor.Id, out FormStatusSet rSet) && rSet.IsReflectActive(now))
+            {
+                Vector2 bouncePoint = shot.Point + shot.Direction * contact.Distance;
+                shot.Point = bouncePoint;
+                shot.Owner = FromActor(actor);
+                shot.ForcedTeam = (byte)actor.Team;
+                shot.ForcedCasterId = actor.Id;
+                shot.Direction = -shot.Direction;
+                shot.Hit.Clear();
+                shot.Hit.Add(actor.Id);
+                shot.TrackingTarget = NoActor;
+                shot.TrackingEnded = true;
+                shot.AngularSpeed = 0f;
+                shot.Remaining = Mathf.Max(shot.Remaining, shot.Skill.distance * .75f);
+                Flash(actor.Player, shot.Skill, true, FormVisual.reflect, bouncePoint, radius: .9f, duration: .35f, target: actor.Id);
+                ShowShot(shot);
+                onTrigger?.Invoke("折光反弹");
+                return true;
+            }
             Vector2 point = shot.Point + shot.Direction * contact.Distance;
             shot.Hit.Add(actor.Id);
-            if (IsAlly(actor, shot.Owner))
+            if (ShotIsAlly(actor, shot))
             {
                 Hit(shot.Owner, actor, point, shot.Direction, shot.Skill.damage * shot.Scale * shot.Skill.FriendlyFireCount, shot.Skill.knockback, true, shot.Id);
             }
@@ -1300,7 +1854,7 @@ internal sealed class FormCombatWorld
                     break;
                 continue;
             }
-            if (flight == FormVisual.pierce)
+            if (flight == FormVisual.pierce || shot.Skill.TdAttack && shot.Skill.pierce)
             {
                 Flash(shot.Owner, shot.Skill, true, flight, point);
                 if (shot.Hit.Count < 4)
@@ -1375,7 +1929,8 @@ internal sealed class FormCombatWorld
                 Forget(key);
                 continue;
             }
-            statuses[key].Tick(at, entry =>
+            if (!statuses.TryGetValue(key, out var state)) continue;
+            state.Tick(at, entry =>
             {
                 if (!actor.Immune)
                 {
@@ -1388,11 +1943,18 @@ internal sealed class FormCombatWorld
                     }
                 }
             }, StopStatus, entry => ExpireStatus(entry, actor));
+            EnforceTether(actor, actor.Position);
+        }
+        if (at >= nextContagionTick)
+        {
+            nextContagionTick = at + .6d;
+            foreach (Actor actor in alive.Values)
+                SpreadContagion(actor);
         }
         for (int i = fields.Count - 1; i >= 0; i--)
         {
             FormField field = fields[i];
-            if (field.Owner == null ? scope != 3 : !field.Owner.IsSpawned)
+            if (!field.IsExternalSpell && !SourceActive(field.Owner))
             {
                 Stop(field.VisualId, 1);
                 fields.RemoveAt(i);
@@ -1430,7 +1992,7 @@ internal sealed class FormCombatWorld
     {
         if (entry.Effect.Visual == FormVisual.bomb)
         {
-            if (entry.Source == null ? scope != 3 : !entry.Source.IsSpawned) return;
+            if (!SourceActive(entry.Source)) return;
             bool friendlyFire = entry.Skill?.FriendlyFire == true;
             int sourceTeam = Team(entry.Source);
             foreach (Actor other in actors())
@@ -1483,6 +2045,7 @@ internal sealed class FormCombatWorld
             if (!ok) return;
             Vector2 start = actor.Position;
             moveActor(actor, destination);
+            EnforceTether(actor, destination);
             if (entry.Effect.strength > 0f && entry.AnchorHealth > actor.Health)
             {
                 float restore = (entry.AnchorHealth - actor.Health) * entry.Effect.strength;
@@ -1492,5 +2055,32 @@ internal sealed class FormCombatWorld
             Flash(entry.Source, entry.Skill, entry.Ranged, FormVisual.recall, start,
                 radius: 0f, duration: .46f, direction: destination - start);
         }
+    }
+
+    private void SpreadContagion(Actor carrier)
+    {
+        if (inReaction || !statuses.TryGetValue(carrier.Id, out FormStatusSet set)) return;
+        if (!set.TryGetContagion(now, out FormStatusSet.Entry contagion)) return;
+        set.CollectContagiousDebuffs(now, contagionScratch);
+        if (contagionScratch.Count == 0) return;
+        float radius = contagion.Effect.radius > 0f ? contagion.Effect.radius : 2.5f;
+        inReaction = true;
+        try
+        {
+            foreach (Actor other in actors())
+            {
+                if (other.Id == carrier.Id || other.Team != carrier.Team || other.Immune || IsStasis(other.Id)) continue;
+                if (!InArea(carrier.Position, radius, other.Position, other.Radius)) continue;
+                foreach (FormStatusSet.Entry debuff in contagionScratch)
+                {
+                    if (statuses.TryGetValue(other.Id, out FormStatusSet oSet) && oSet.HasVisual(debuff.Effect.Visual, now))
+                        continue;
+                    Status(debuff.Source, debuff.Skill ?? PassiveHostSkill, debuff.Ranged, debuff.Effect, other.Id, other.Position);
+                }
+                Flash(contagion.Source, contagion.Skill, contagion.Ranged, FormVisual.contagion, carrier.Position, duration: .32f,
+                    target: other.Id, direction: other.Position - carrier.Position);
+            }
+        }
+        finally { inReaction = false; }
     }
 }

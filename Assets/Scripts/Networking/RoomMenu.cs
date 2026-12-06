@@ -469,6 +469,7 @@ public sealed class RoomMenu : MonoBehaviour
         bool copied = Time.unscaledTimeAsDouble < copiedUntil;
         bool inRoom = stage == FoxRoom.Stage.InRoom;
         bool showRoomHeader = inRoom && !room.LocalPlayerInArena;
+        minimap.gameObject.SetActive(showRoomHeader && !room.LocalPlayerInChallenge);
         if (rendered && stage == lastStage && status == lastStatus && count == lastPlayers && copied == lastCopied
             && showRoomHeader == lastShowRoomHeader)
             return;
@@ -484,7 +485,6 @@ public sealed class RoomMenu : MonoBehaviour
         bool relayBlocked = mode == FoxRoom.Mode.Relay && !room.HasRelayProject;
         form.SetActive(!inRoom);
         badge.SetActive(showRoomHeader);
-        minimap.gameObject.SetActive(showRoomHeader);
         relayTab.interactable = ready;
         directTab.interactable = ready;
         create.interactable = ready && !relayBlocked;

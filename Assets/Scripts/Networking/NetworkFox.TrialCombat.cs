@@ -74,7 +74,7 @@ public sealed partial class NetworkFox
         : animateDownloadedForm ? null : activeForm?.Combat ?? (IsAiPlayer ? FormCombat.OriginalFox : null);
     internal SkillCooldown GetSkillCooldown(bool ranged) => (ranged ? rangedCooldown : meleeCooldown).Value;
     internal bool UsesLegacyTrialAttacks => IsInTrialZone && activeForm != null && activeForm.Combat == null;
-    private TrialCombatArena CurrentCombatArena => IsInTrialZone ? TrialCombatArena.Active : TrialCombatArena.FormArena;
+    private TrialCombatArena CurrentCombatArena => IsInSurvivalTrial ? TrialCombatArena.FormArena : IsInTrialZone ? TrialCombatArena.Active : null;
     internal TrialCombatArena CombatArena => CurrentCombatArena;
     internal FoxAnimator CombatAnimator => foxAnimator;
     internal byte CombatFacing(Vector2 direction) => (byte)foxAnimator.AttackFacing(direction);
@@ -150,6 +150,15 @@ public sealed partial class NetworkFox
 
     private void UpdateTrialInput()
     {
+        if (IsInChallenge)
+        {
+            UpdateBombPassPrompt(false);
+            if (Application.isFocused && !chatEditing && !NicknameInputActive && !FormPanelOpen
+                && !GameAudio.SettingsOpen && !IsTypingText() && ChallengeState.Phase == 0)
+                UpdateLocalAimPreview();
+            else localAimPreview?.Hide();
+            return;
+        }
         if (!Application.isFocused || chatEditing || NicknameInputActive || FormPanelOpen || GameAudio.SettingsOpen || !MayFight)
         {
             localAimPreview?.Hide();

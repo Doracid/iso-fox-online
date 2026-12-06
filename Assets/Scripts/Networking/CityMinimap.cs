@@ -2,14 +2,19 @@ using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.UI;
+using UnityEngine.EventSystems;
 
 [RequireComponent(typeof(CanvasRenderer))]
-internal sealed class CityMinimap : MaskableGraphic
+internal sealed class CityMinimap : MaskableGraphic, IPointerClickHandler
 {
     private const float Width = 224f, Height = 122f;
     private const float MarkerSpacing = 9f;
-    private static readonly Vector2 MapCenter = new(Width * .5f, -Height * .5f);
-    private static readonly Rect MarkerBounds = Rect.MinMaxRect(8f, 8f - Height, Width - 8f, -8f);
+    private static readonly Vector2 ExpandedSize = new(880f, 572f);
+    private static readonly Rect CityBounds = CapitalLayout.Centered(Vector2.zero,
+        2f * CapitalLayout.CityRoadEnd, 2f * CapitalLayout.CityRoadEnd);
+    private Vector2 mapSize = new(Width, Height);
+    private Vector2 MapCenter => new(mapSize.x * .5f, -mapSize.y * .5f);
+    private Rect MarkerBounds => Rect.MinMaxRect(8f, 8f - mapSize.y, mapSize.x - 8f, -8f);
     private static readonly Color32 Surface = new(20, 37, 58, 184);
     private static readonly Color32 Land = new(69, 81, 66, 255);
     private static readonly Color32 LandEdge = new(108, 119, 106, 255);
@@ -22,12 +27,16 @@ internal sealed class CityMinimap : MaskableGraphic
     private static readonly Color32 PortalInk = new(199, 187, 238, 255);
     private static readonly Color32 Leader = new(165, 217, 222, 160);
 
-    private static readonly (Vector2 World, Vector2 Label, Color32 Ink, string Chinese, string English)[] Landmarks =
+    private static readonly (Vector2 World, Color32 Ink, string Chinese, string English)[] Landmarks =
     {
-        (CapitalLayout.Library.center, new(51f, -36f), MoonlightHudStyle.Ink, "图书馆", "Library"),
-        (CapitalLayout.Entrances[CapitalLayout.TrialEntrance].Center, new(48f, -90f), Water, "练习场", "Practice"),
-        (ArenaMap.Portal, new(174f, -90f), PortalInk, "竞技场", "Arena"),
-        (CapitalScenery.CivicDoor(CapitalLayout.TempleSteps), new(170f, -32f), MoonlightHudStyle.Gold, "教堂", "Chapel")
+        (Vector2.zero, Water, "水井广场", "Well Plaza"),
+        (CapitalLayout.Library.center, MoonlightHudStyle.Ink, "图书馆", "Library"),
+        (CapitalLayout.Entrances[CapitalLayout.TrialEntrance].Center, Water, "试炼场", "Trial Ground"),
+        (ChallengeLayout.Entrance, Water, "月雾断桥", "Moonmist Bridge"),
+        (CapitalLayout.TdPortal, MoonlightHudStyle.Gold, "卡牌塔防", "Card Defense"),
+        (ArenaMap.RaidPortal, PortalInk, "魔王讨伐", "Boss Raid"),
+        (ArenaMap.Portal, PortalInk, "竞技场", "Arena"),
+        (CapitalScenery.CivicDoor(CapitalLayout.TempleSteps), MoonlightHudStyle.Gold, "教堂", "Chapel")
     };
 
     private static readonly Vector2[] Octagon =
@@ -41,6 +50,11 @@ internal sealed class CityMinimap : MaskableGraphic
     private readonly List<Vector2> displayed = new(FoxRoom.Capacity - 1);
     private Vector2 screenRight, screenUp;
     private float nextDraw;
+    private Font mapFont;
+    private bool chinese;
+    private RectTransform expandedOverlay;
+    private CityMinimap expandedMap;
+    private readonly List<(Vector2 Point, Vector2 Label, Color32 Ink)> annotations = new();
 
     internal static CityMinimap Create(Transform parent, Font font, bool chinese)
     {
@@ -50,10 +64,10 @@ internal sealed class CityMinimap : MaskableGraphic
         rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0f, 1f);
         rect.anchoredPosition = new Vector2(42f, -32f);
         rect.sizeDelta = new Vector2(Width, Height);
-        map.raycastTarget = false;
+        map.raycastTarget = true;
+        map.mapFont = font;
+        map.chinese = chinese;
         map.SetProjection(Camera.main);
-        foreach (var entry in Landmarks)
-            map.Landmark(entry.Label, chinese ? entry.Chinese : entry.English, font, entry.Ink);
         map.gameObject.SetActive(false);
         return map;
     }
@@ -63,18 +77,107 @@ internal sealed class CityMinimap : MaskableGraphic
         // The world is on the XY plane. Camera translation has no effect on the minimap.
         Vector2 right = camera != null ? (Vector2)camera.transform.right : new(.707107f, -.707107f);
         Vector2 up = camera != null ? (Vector2)camera.transform.up : new(.353553f, .353553f);
-        Vector2 field = CapitalLayout.Field.size;
+        Vector2 field = CityBounds.size;
         float width = Vector2.Dot(new Vector2(Mathf.Abs(right.x), Mathf.Abs(right.y)), field);
         float height = Vector2.Dot(new Vector2(Mathf.Abs(up.x), Mathf.Abs(up.y)), field);
-        float scale = Mathf.Min((Width - 28f) / Mathf.Max(width, .001f), (Height - 24f) / Mathf.Max(height, .001f));
+        Vector2 padding = mapSize.x > Width ? new(116f, 96f) : new(28f, 24f);
+        float scale = Mathf.Min((mapSize.x - padding.x) / Mathf.Max(width, .001f),
+            (mapSize.y - padding.y) / Mathf.Max(height, .001f));
         screenRight = right * scale;
         screenUp = up * scale;
     }
 
     private Vector2 Map(Vector2 point)
     {
-        point -= CapitalLayout.Field.center;
+        point -= CityBounds.center;
         return MapCenter + new Vector2(Vector2.Dot(screenRight, point), Vector2.Dot(screenUp, point));
+    }
+
+    public void OnPointerClick(PointerEventData eventData)
+    {
+        if (mapSize.x > Width || eventData.button != PointerEventData.InputButton.Left) return;
+        if (expandedOverlay == null) CreateExpandedMap();
+        expandedOverlay.SetAsLastSibling();
+        expandedOverlay.gameObject.SetActive(true);
+        FitExpandedMap();
+    }
+
+    private void CreateExpandedMap()
+    {
+        expandedOverlay = FormBrowser.Rect("主城地图遮罩", transform.parent, Vector2.zero, Vector2.zero);
+        expandedOverlay.anchorMin = Vector2.zero;
+        expandedOverlay.anchorMax = Vector2.one;
+        expandedOverlay.offsetMin = expandedOverlay.offsetMax = Vector2.zero;
+        var shade = expandedOverlay.gameObject.AddComponent<Image>();
+        shade.color = new Color32(8, 14, 24, 192);
+        var backdrop = expandedOverlay.gameObject.AddComponent<Button>();
+        backdrop.transition = Selectable.Transition.None;
+        backdrop.navigation = new Navigation { mode = Navigation.Mode.None };
+        backdrop.onClick.AddListener(CloseMap);
+
+        expandedMap = new GameObject("主城大地图", typeof(RectTransform)).AddComponent<CityMinimap>();
+        expandedMap.mapSize = ExpandedSize;
+        var rect = expandedMap.rectTransform;
+        rect.SetParent(expandedOverlay, false);
+        rect.anchorMin = rect.anchorMax = new Vector2(.5f, .5f);
+        rect.pivot = Vector2.up;
+        rect.anchoredPosition = new Vector2(-ExpandedSize.x * .5f, ExpandedSize.y * .5f);
+        rect.sizeDelta = ExpandedSize;
+        expandedMap.raycastTarget = true;
+        expandedMap.SetProjection(Camera.main);
+        expandedMap.BuildAnnotations(mapFont, chinese);
+        var close = FormBrowser.Button(expandedMap.transform, mapFont, "×", new(46f, 42f),
+            new(ExpandedSize.x * .5f - 34f, ExpandedSize.y * .5f - 34f), CloseMap, fontSize: 25);
+        close.navigation = new Navigation { mode = Navigation.Mode.None };
+    }
+
+    private void FitExpandedMap()
+    {
+        float scale = Mathf.Min(1f, (expandedOverlay.rect.width - 32f) / ExpandedSize.x,
+            (expandedOverlay.rect.height - 32f) / ExpandedSize.y);
+        scale = Mathf.Max(.01f, scale);
+        expandedMap.rectTransform.localScale = Vector3.one * scale;
+        expandedMap.rectTransform.anchoredPosition = new Vector2(-ExpandedSize.x, ExpandedSize.y) * (.5f * scale);
+    }
+
+    private void CloseMap()
+    {
+        if (expandedOverlay != null) expandedOverlay.gameObject.SetActive(false);
+    }
+
+    protected override void OnDisable()
+    {
+        CloseMap();
+        base.OnDisable();
+    }
+
+    protected override void OnDestroy()
+    {
+        if (expandedOverlay != null) Destroy(expandedOverlay.gameObject);
+        base.OnDestroy();
+    }
+
+    private void BuildAnnotations(Font font, bool localized)
+    {
+        var sorted = new List<(Vector2 Point, string Text, Color32 Ink)>();
+        foreach (var landmark in Landmarks)
+            sorted.Add((Map(landmark.World), localized ? landmark.Chinese : landmark.English, landmark.Ink));
+        sorted.Sort(static (a, b) => a.Point.y.CompareTo(b.Point.y));
+        var bounds = new List<Rect>(sorted.Count);
+        foreach (var item in sorted)
+        {
+            var center = item.Point + Vector2.up * 26f;
+            var box = new Rect(center - new Vector2(65f, 11f), new Vector2(130f, 22f));
+            foreach (Rect placed in bounds)
+                if (box.Overlaps(placed))
+                {
+                    box.y = placed.yMax + 3f;
+                    center.y = box.center.y;
+                }
+            bounds.Add(box);
+            annotations.Add((item.Point, center, item.Ink));
+            Landmark(center, item.Text, font, item.Ink);
+        }
     }
 
     private void Landmark(Vector2 location, string name, Font font, Color32 tint)
@@ -85,9 +188,9 @@ internal sealed class CityMinimap : MaskableGraphic
         rect.anchorMin = rect.anchorMax = Vector2.up;
         rect.pivot = new Vector2(.5f, .5f);
         rect.anchoredPosition = location;
-        rect.sizeDelta = new Vector2(64f, 15f);
+        rect.sizeDelta = new Vector2(130f, 22f);
         label.font = font;
-        label.fontSize = 12;
+        label.fontSize = 16;
         label.fontStyle = FontStyle.Bold;
         label.color = tint;
         label.text = name;
@@ -100,6 +203,11 @@ internal sealed class CityMinimap : MaskableGraphic
 
     private void Update()
     {
+        if (expandedOverlay != null && expandedOverlay.gameObject.activeSelf)
+        {
+            if (Input.GetKeyDown(KeyCode.Escape)) CloseMap();
+            else FitExpandedMap();
+        }
         float now = Time.unscaledTime;
         if (now < nextDraw) return;
         nextDraw = now + .08f;
@@ -111,12 +219,11 @@ internal sealed class CityMinimap : MaskableGraphic
         mesh.Clear();
         DrawFrame(mesh);
 
-        Rect field = CapitalLayout.Field;
+        Rect field = CityBounds;
         MapRect(mesh, field, LandSide, Vector2.down * 4f);
         MapRect(mesh, field, Land);
         OutlineRect(mesh, field, LandEdge);
-        DrawRoads(mesh, field, CapitalLayout.Avenues, Path);
-        DrawRoads(mesh, field, CapitalLayout.Boulevards, new Color32(188, 179, 142, 255));
+        DrawRoads(mesh, field, CapitalLayout.Boulevards, new Color32(173, 164, 128, 255));
         foreach (Rect park in CapitalLayout.Parks) MapRect(mesh, park, Park);
         foreach (var district in CapitalLayout.Districts)
         {
@@ -156,26 +263,25 @@ internal sealed class CityMinimap : MaskableGraphic
                 Mathf.Min(road.xMax, field.xMax), Mathf.Min(road.yMax, field.yMax)), tint);
     }
 
-    private static void DrawFrame(VertexHelper mesh)
+    private void DrawFrame(VertexHelper mesh)
     {
         const float cut = 3f;
-        const float bottom = -Height;
+        float bottom = -mapSize.y;
         var shadow = MoonlightHudStyle.Shadow;
         shadow.a = 125;
-        Quad(mesh, new Vector2(1f, bottom), new Vector2(Width - 1f, bottom),
-            new Vector2(Width - cut, bottom - cut), new Vector2(cut, bottom - cut), shadow);
-        MoonlightHudFrame.Draw(mesh, new Rect(0f, bottom, Width, Height), cut, Surface, highlightTop: true);
+        Quad(mesh, new Vector2(1f, bottom), new Vector2(mapSize.x - 1f, bottom),
+            new Vector2(mapSize.x - cut, bottom - cut), new Vector2(cut, bottom - cut), shadow);
+        MoonlightHudFrame.Draw(mesh, new Rect(0f, bottom, mapSize.x, mapSize.y), cut, Surface, highlightTop: true);
     }
 
     private void DrawLandmarks(VertexHelper mesh)
     {
-        foreach (var landmark in Landmarks)
+        foreach (var marker in annotations)
         {
-            Vector2 point = Map(landmark.World);
-            Vector2 end = landmark.Label + new Vector2(landmark.Label.x < MapCenter.x ? 21f : -21f, 0f);
-            Line(mesh, point, end, .8f, Leader);
-            Diamond(mesh, point, 3.5f, 3f, MoonlightHudStyle.Shadow);
-            Diamond(mesh, point, 2.4f, 2.1f, landmark.Ink);
+            Vector2 arrowTip = marker.Point + Vector2.up * 4f;
+            Line(mesh, marker.Label - Vector2.up * 11f, arrowTip + Vector2.up * 6f, 1.4f, marker.Ink);
+            Triangle(mesh, arrowTip, arrowTip + new Vector2(-4f, 6f), arrowTip + new Vector2(4f, 6f), marker.Ink);
+            Diamond(mesh, marker.Point, 3.3f, 3.3f, marker.Ink);
         }
     }
 
@@ -188,10 +294,10 @@ internal sealed class CityMinimap : MaskableGraphic
         teammates.Clear();
         foreach (NetworkObject item in session.SpawnManager.SpawnedObjectsList)
         {
-            if (!item.IsPlayerObject || !item.TryGetComponent(out NetworkFox fox) || fox.InMatchArena)
+            if (!item.IsPlayerObject || !item.TryGetComponent(out NetworkFox fox) || fox.InMatchArena || fox.InTdMatch || fox.IsInChallenge || fox.IsInSurvivalTrial)
                 continue;
             Vector2 world = fox.TrialPosition;
-            if (!CapitalLayout.Field.Contains(world)) continue;
+            if (!CityBounds.Contains(world)) continue;
             Vector2 point = Map(world);
             if (fox.IsLocalHuman) self = point;
             else teammates.Add((item.OwnerClientId, point));

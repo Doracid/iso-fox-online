@@ -50,6 +50,9 @@ internal sealed class NetworkFox
     internal ulong OwnerClientId { get; init; }
     internal ulong CombatId => OwnerClientId;
     internal bool IsSpawned => true;
+    internal bool ArenaAlive => true;
+    internal bool IsAiPlayer { get; init; }
+    internal void InterruptWorkshopCast() { }
     internal Vector2 TrialPosition { get; set; }
     internal string CurrentFormId => "";
     internal byte CombatFacing(Vector2 direction) => 0;

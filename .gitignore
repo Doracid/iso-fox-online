@@ -36,6 +36,8 @@ Thumbs.db
 !.env.example
 /AIService/config.json
 /AIService/generated/
+/AIService/workshop_generated/
+/AIService/td_generated/
 /AIService/lab_runs/
 /AIService/last-validation.json
 *.key

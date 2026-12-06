@@ -10,7 +10,6 @@ Replaces the legacy 3.1 multi-stage v3 pipeline with a unified 3.2 native pipeli
    WorkshopBudget, Character Library, Share Workshop, and Copy-to-Workshop).
 """
 import base64
-from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import math
@@ -23,10 +22,11 @@ import combat_design
 import combat_form
 import combat_trace
 import fox_sheet
+import gen_coordinator
+import gen_scheduler
+import gen_workers
 import workshop_budget
 from drawn_animation import ArtError, json_object
-
-_ANCHOR_LOCK = threading.Lock()
 
 CHAT_PIPELINE_VERSION = 2
 
@@ -99,17 +99,36 @@ EFFECT_TO_ID = {
     "whiffbacklash": 28,
     "vulnerable": 29,
     "friendlyfire": 30,
+    "taunt": 31,
+    "silence": 32,
+    "chill": 33,
+    "freeze": 34,
+    "tether": 35,
+    "purge": 36,
+    "reflect": 37,
+    "blind": 38,
+    "fear": 39,
+    "stealth": 40,
+    "conductive": 41,
+    "oiled": 42,
+    "thorns": 43,
+    "soul_link": 44,
+    "stasis": 45,
+    "magnetize": 46,
+    "contagion": 47,
 }
 
 EFFECT_ALIASES = {
     "blink": "self_blink",
     "shield": "self_shield",
-    "freeze": "root",
-    "stun": "root",
+    "stun": "freeze",
+    "wet": "conductive",
+    "oil": "oiled",
+    "soullink": "soul_link",
 }
 
 FIELD_EFFECT_IDS = {4, 11, 12, 13, 14, 15, 16}
-SELF_UTILITY_IDS = {5, 8, 10, 17, 18, 19, 20, 24, 26}
+SELF_UTILITY_IDS = {5, 8, 10, 17, 18, 19, 20, 24, 26, 31, 37, 40, 43, 44, 45, 46}
 PACT_IDS = {27, 28, 29, 30}
 PASSIVE_TRIGGERS = {7, 8, 9, 10, 11}
 
@@ -178,16 +197,19 @@ def _allows_effect(trigger_id, is_passive, action_type, effect_id):
         if action_type == 4:
             return is_field or effect_id in (27, 29, 30)
         if action_type == 5:
-            return effect_id in {5, 8, 10, 17, 18, 19, 20, 24, 26, 27, 29}
-        return is_field or effect_id in {5, 8, 10, 17, 18, 19, 20, 24, 26, 27, 28, 29, 30}
+            return is_self_util or effect_id in (27, 29)
+        return is_field or is_self_util or effect_id in (27, 28, 29, 30)
     if trigger_id in (0, 5, 6):  # hit / everyN / lowTargetHp
-        return is_field or effect_id in {1, 2, 3, 5, 6, 7, 21, 22, 23, 24, 25}
+        return is_field or effect_id in {
+            1, 2, 3, 5, 6, 7, 21, 22, 23, 24, 25,
+            31, 32, 33, 34, 35, 36, 38, 39, 41, 42, 44, 45, 46, 47,
+        }
     if trigger_id == 1:  # impact
         return is_field or effect_id == 5
     if trigger_id == 3:  # ally
-        return effect_id in {5, 6, 7, 24} or (action_type == 3 and effect_id == 9)
+        return effect_id in {5, 6, 7, 24, 44, 45} or (action_type == 3 and effect_id == 9)
     if trigger_id == 4:  # catch
-        return effect_id in {5, 8, 10, 24, 26}
+        return effect_id in {5, 8, 10, 24, 26, 37, 40, 43}
     if trigger_id == 7:  # onKill
         return is_field or is_self_util
     return False
@@ -336,6 +358,48 @@ def _effect_parameters(effect_id, raw):
         p["effectSeconds"] = _clamp_float(raw.get("duration", raw.get("effectSeconds")), 1.2, 6.0, 2.4)
     elif effect_id == 30:  # friendlyfire
         pass
+    elif effect_id == 31:  # taunt
+        p["effectSeconds"] = _clamp_float(raw.get("duration", raw.get("effectSeconds")), 0.5, 5.0, 2.2)
+        p["radius"] = _clamp_float(raw.get("radius"), 0.5, 12.0, 4.5)
+    elif effect_id == 32:  # silence
+        p["effectSeconds"] = _clamp_float(raw.get("duration", raw.get("effectSeconds")), 0.4, 4.0, 1.4)
+    elif effect_id == 33:  # chill
+        p["slow"] = _as_percent(raw.get("strength", raw.get("slow")), 5, 65, 30)
+        p["effectSeconds"] = _clamp_float(raw.get("duration", raw.get("effectSeconds")), 0.5, 8.0, 2.4)
+    elif effect_id == 34:  # freeze
+        p["effectSeconds"] = _clamp_float(raw.get("duration", raw.get("effectSeconds")), 0.3, 3.5, 1.0)
+    elif effect_id == 35:  # tether
+        p["effectSeconds"] = _clamp_float(raw.get("duration", raw.get("effectSeconds")), 1.5, 6.0, 3.0)
+        p["radius"] = _clamp_float(raw.get("radius"), 2.0, 6.0, 3.2)
+    elif effect_id == 36:  # purge
+        pass
+    elif effect_id == 37:  # reflect
+        p["effectSeconds"] = _clamp_float(raw.get("duration", raw.get("effectSeconds")), 0.4, 2.5, 1.2)
+    elif effect_id == 38:  # blind
+        p["effectSeconds"] = _clamp_float(raw.get("duration", raw.get("effectSeconds")), 0.8, 5.0, 2.0)
+    elif effect_id == 39:  # fear
+        p["effectSeconds"] = _clamp_float(raw.get("duration", raw.get("effectSeconds")), 0.4, 3.0, 1.1)
+    elif effect_id == 40:  # stealth
+        p["effectSeconds"] = _clamp_float(raw.get("duration", raw.get("effectSeconds")), 0.8, 5.0, 2.5)
+        p["supportPercent"] = _as_percent(raw.get("strength", raw.get("supportPercent")), 0, 50, 20)
+    elif effect_id == 41:  # conductive
+        p["effectSeconds"] = _clamp_float(raw.get("duration", raw.get("effectSeconds")), 1.5, 8.0, 4.0)
+    elif effect_id == 42:  # oiled
+        p["effectSeconds"] = _clamp_float(raw.get("duration", raw.get("effectSeconds")), 1.5, 8.0, 4.0)
+    elif effect_id == 43:  # thorns
+        p["effectSeconds"] = _clamp_float(raw.get("duration", raw.get("effectSeconds")), 1.0, 6.0, 3.0)
+        p["supportPercent"] = _as_percent(raw.get("strength", raw.get("supportPercent")), 10, 65, 35)
+    elif effect_id == 44:  # soul_link
+        p["effectSeconds"] = _clamp_float(raw.get("duration", raw.get("effectSeconds")), 1.5, 8.0, 4.0)
+        p["supportPercent"] = _as_percent(raw.get("strength", raw.get("supportPercent")), 15, 60, 50)
+    elif effect_id == 45:  # stasis
+        p["effectSeconds"] = _clamp_float(raw.get("duration", raw.get("effectSeconds")), 0.6, 4.0, 2.0)
+    elif effect_id == 46:  # magnetize
+        p["effectSeconds"] = _clamp_float(raw.get("duration", raw.get("effectSeconds")), 1.0, 6.0, 3.0)
+        p["radius"] = _clamp_float(raw.get("radius"), 1.5, 6.0, 3.5)
+    elif effect_id == 47:  # contagion
+        p["effectSeconds"] = _clamp_float(raw.get("duration", raw.get("effectSeconds")), 2.0, 8.0, 4.5)
+        p["radius"] = _clamp_float(raw.get("radius"), 1.5, 4.5, 2.5)
     return p
 
 
@@ -363,7 +427,33 @@ def normalize_room_rules(room_rules=None):
     tuning = rules.get("balance_tuning", "")
     if not isinstance(tuning, str):
         tuning = ""
-    return {"skill_point_limit": limit, "free_mode": free_mode, "balance_tuning": tuning.strip()}
+    normalized = {"skill_point_limit": limit, "free_mode": free_mode, "balance_tuning": tuning.strip()}
+    if rules.get("puzzle_modules") is True:
+        normalized["puzzle_modules"] = True
+    return normalized
+
+
+PUZZLE_BODIES = ("fly", "glide", "run", "sneak", "climb", "dive", "small", "carry",
+                 "tether", "anchor", "insulate", "reflect", "shield", "conduct")
+PUZZLE_ELEMENTS = ("", "fire", "water", "ice", "wind", "electric", "light", "sound", "plant", "force")
+
+
+def _puzzle_choices(raw, choices):
+    if not isinstance(raw, list):
+        return []
+    return list(dict.fromkeys(choices.index(value.strip().lower()) for value in raw
+                              if isinstance(value, str) and value.strip() and value.strip().lower() in choices))
+
+
+def _puzzle_body_choice(raw):
+    if isinstance(raw, str):
+        raw = [raw]
+    choices = _puzzle_choices(raw, PUZZLE_BODIES)
+    if not choices:
+        return []
+    if 0 in choices:  # fly inherently includes glide
+        return [0]
+    return [choices[0]]
 
 
 def blueprint_prompt(original="", room_rules=None):
@@ -415,6 +505,17 @@ def blueprint_prompt(original="", room_rules=None):
             "4. 若玩家只要求外观不要技能，可返回 skills:[]、passives:[]。\n\n"
         )
 
+    puzzle_modules = rules.get("puzzle_modules", False)
+    puzzle_instructions = (
+        "- 解谜属性：weight 为相对重量（0.25–8，普通形态为 1）；puzzleBody 数组按身体描述最多选 1 项（也可为空 []），"
+        "可选 fly/glide/run/sneak/climb/dive/small/carry/tether/anchor/insulate/reflect/shield/conduct。"
+        "每个角色最多携带 1 个解谜模式效果，其中 fly 已自带滑翔效果，可飞形态只需填 [\"fly\"]；"
+        "技能元素填 puzzleElements 数组，可用 fire/water/ice/wind/electric/light/sound/plant/force。"
+        "仅在外形或玩家描述支持时选择，解谜元素也可以独立构成区域或辅助技能。\n"
+    ) if puzzle_modules else ""
+    puzzle_body_example = '  "weight": 1, "puzzleBody": [],\n' if puzzle_modules else ""
+    puzzle_skill_example = ', "puzzleElements": []' if puzzle_modules else ""
+
     return (
         "你是 2.5D 等距像素动作游戏《魔女小屋（3.2版）》的首席角色与美术设计师。\n"
         "玩家在聊天中向女巫描述想变成的角色。请一次输出一份完整、可直接编译为 3.2 魔女小屋节点图与像素动作图集的 JSON 蓝图。\n\n"
@@ -426,6 +527,7 @@ def blueprint_prompt(original="", room_rules=None):
         "2. 近战（kind=melee）的特效描写统一使用斩痕、碰撞火花、扬尘、冲击震波或裂地波纹，不写爆炸类字眼；爆炸效果仅用于远程/区域。\n"
         "3. 每个技能附带简短清晰的 motion（5帧动作）、origin（释放部位）、effectVisual（第6列独立像素特效的形状与色彩）。\n\n"
         "【3.2 技能槽位与机制规范】\n"
+        f"{puzzle_instructions}"
         "- binding 槽位：left_tap（左键短按）、left_hold（左键长按）、right_tap（右键短按）、right_hold（右键长按），每个 binding 最多出现一次。\n"
         "- kind 行动类型：\n"
         "  * melee（近战）：action 可选 normal/dash/multi/delayed/parry/charge（charge 必须放在 left_hold 或 right_hold）；"
@@ -468,6 +570,7 @@ def blueprint_prompt(original="", room_rules=None):
         '  "appearance": "60-120字像素外观定稿描述（含武器/器官、配色与清晰轮廓）",\n'
         '  "health": 210,\n'
         '  "move": 1.05,\n'
+        f"{puzzle_body_example}"
         '  "dodgeCount": 3,\n'
         '  "dodgeCooldown": 2.8,\n'
         '  "skills": [\n'
@@ -482,7 +585,7 @@ def blueprint_prompt(original="", room_rules=None):
         '      "motion": "蓄力→释放→收招的5帧身体动作",\n'
         '      "origin": "释放部位",\n'
         '      "effectVisual": "第6列独立像素特效形状与色彩",\n'
-        '      "effects": []\n'
+        f'      "effects": []{puzzle_skill_example}\n'
         "    }\n"
         "  ],\n"
         '  "passives": []\n'
@@ -540,6 +643,9 @@ def compile_blueprint(raw_data, original, room_rules=None, *, strict_budget=Fals
 
     health = _clamp_float(raw_data.get("health"), MIN_INTERVAL, FLOAT_MAX, 210.0)
     move = _clamp_float(raw_data.get("move"), 0.0, FLOAT_MAX, 1.02)
+    puzzle_modules = rules.get("puzzle_modules", False)
+    weight = _clamp_float(raw_data.get("weight"), 0.25, 8.0, 1.0) if puzzle_modules else 1.0
+    puzzle_body = _puzzle_body_choice(raw_data.get("puzzleBody")) if puzzle_modules else []
     dodge_count = _clamp_int(raw_data.get("dodgeCount"), 0, 6, 3)
     dodge_cooldown = _clamp_float(raw_data.get("dodgeCooldown"), 0.4, 20.0, 2.8)
     theme = _clean_text(raw_data.get("theme"), 160) or f"{name}的3.2魔女小屋构筑"
@@ -581,6 +687,8 @@ def compile_blueprint(raw_data, original, room_rules=None, *, strict_budget=Fals
     skills_meta = []
     has_self_shield = False
     cursor_y = 65.0
+    for index, body in enumerate(puzzle_body):
+        add_node(6, body, 0, 240 + index // 5 * 190, -50 - index % 5 * 48, _default_move())
 
     for item in raw_skills[:4]:
         if not isinstance(item, dict):
@@ -733,9 +841,10 @@ def compile_blueprint(raw_data, original, room_rules=None, *, strict_budget=Fals
             parsed_effects.append((trig_id, eff_id, raw_eff))
 
         # Guarantee field / utility / ally-tracking / friendlyfire Unity Resolve invariants!
-        if action_type == 4 and not any(eid in FIELD_EFFECT_IDS for _, eid, _ in parsed_effects):
+        elements = _puzzle_choices(item.get("puzzleElements"), PUZZLE_ELEMENTS) if puzzle_modules else []
+        if action_type == 4 and not elements and not any(eid in FIELD_EFFECT_IDS for _, eid, _ in parsed_effects):
             parsed_effects.insert(0, (2, 14, {"damage": 24, "radius": 4.2, "duration": 0.7}))
-        if action_type == 5 and not any(eid not in PACT_IDS for _, eid, _ in parsed_effects):
+        if action_type == 5 and not elements and not any(eid not in PACT_IDS for _, eid, _ in parsed_effects):
             parsed_effects.insert(0, (2, 8, {"strength": 30, "duration": 3.0}))
         if action_type == 3 and params["tracking"] and params["trackingTarget"] == 1:
             if not any(tid == 3 or eid == 9 for tid, eid, _ in parsed_effects):
@@ -749,7 +858,7 @@ def compile_blueprint(raw_data, original, room_rules=None, *, strict_budget=Fals
 
         # Estimate required nodes (button? + gesture + attack + unique triggers + effects)
         unique_trigs = list(dict.fromkeys(tid for tid, _, _ in parsed_effects))
-        needed = (0 if button_idx in button_nodes else 1) + 2 + len(unique_trigs) + len(parsed_effects)
+        needed = (0 if button_idx in button_nodes else 1) + 2 + len(unique_trigs) + len(parsed_effects) + len(elements)
         if len(nodes) + needed > MAX_NODES:
             continue
 
@@ -762,6 +871,8 @@ def compile_blueprint(raw_data, original, room_rules=None, *, strict_budget=Fals
         g_node = add_node(2, gesture_idx, b_node["id"], 430, cursor_y, _default_move())
         a_node = add_node(3, action_type, g_node["id"], 620, cursor_y, params)
 
+        for index, element in enumerate(elements):
+            add_node(7, element, a_node["id"], 830 + index // 3 * 190, cursor_y + (index % 3 + 1) * 53, _default_move())
         trig_nodes = {}
         eff_y = cursor_y
         for tid, eid, raw_eff in parsed_effects:
@@ -778,8 +889,9 @@ def compile_blueprint(raw_data, original, room_rules=None, *, strict_budget=Fals
                 has_self_shield = True
             eff_y += 96.0
 
-        cursor_y = max(cursor_y + 145.0, eff_y + 42.0)
+        cursor_y = max(cursor_y + (230.0 if elements else 145.0), eff_y + 42.0)
         skills_meta.append({
+            "nodeId": a_node["id"],
             "binding": binding,
             "button": button_idx,
             "gesture": gesture_idx,
@@ -841,9 +953,10 @@ def compile_blueprint(raw_data, original, room_rules=None, *, strict_budget=Fals
     design = {
         "name": name,
         "appearance": appearance,
-        "appearanceOnly": len(nodes) == 0,
+        "appearanceOnly": not any(node["kind"] != 6 for node in nodes),
         "health": health,
         "move": move,
+        "weight": weight,
         "dodgeCount": dodge_count,
         "dodgeCooldown": dodge_cooldown,
         "dodgeConfigured": True,
@@ -871,11 +984,18 @@ def compile_blueprint(raw_data, original, room_rules=None, *, strict_budget=Fals
             design, budget_before, budget_after, budget_notes = workshop_budget.fit_design_to_budget(
                 design, limit, tuning_wire
             )
-            # Sync fitted damages/reaches back into skills_meta for artwork stub consistency
-            atk_nodes = [n for n in design["nodes"] if n["kind"] == 3]
-            for meta, atk_node in zip(skills_meta, atk_nodes):
+            # Sync fitted damages/reaches back into skills_meta by node ID for artwork stub consistency
+            atk_by_id = {n["id"]: n for n in design["nodes"] if n["kind"] == 3}
+            kept_meta = []
+            for meta in skills_meta:
+                atk_node = atk_by_id.get(meta.get("nodeId"))
+                if atk_node is None:
+                    continue
                 meta["damage"] = atk_node["parameters"]["damage"]
                 meta["reach"] = atk_node["parameters"]["range"]
+                kept_meta.append(meta)
+            skills_meta = kept_meta
+            design["appearanceOnly"] = len(design["nodes"]) == 0
 
     melee_primary = next((s for s in skills_meta if s["actionType"] == 1), None) or next((s for s in skills_meta if s["usesMeleeArt"]), None)
     ranged_primary = next((s for s in skills_meta if s["actionType"] == 3), None) or next((s for s in skills_meta if s["usesRangedArt"]), None)
@@ -1026,7 +1146,12 @@ def _fallback_anchors(sheet, column, *, melee=False):
         return defaults
 
 
-def _generate_art_slot(slot_key, primary, subject, atlas_png, action_reference, ask, draw, progress, trace, *, demo=False):
+def _generate_art_slot(slot_key, primary, subject, atlas_png, action_reference, ask, draw, progress, trace, *,
+                       demo=False, fast_local_anchors=False, worker=None, cancel_event=None, reuse_nearby_effects=False):
+    gen_workers.check_cancelled(cancel_event)
+    trace = gen_workers.WorkerTrace(trace, worker, cancel_event)
+    ask = gen_workers.bind_worker(ask, worker, cancel_event, progress=progress)
+    draw = gen_workers.bind_worker(draw, worker, cancel_event, progress=progress)
     melee = slot_key == "melee"
     label = "近战" if melee else "远程"
     skill_stub = {
@@ -1037,7 +1162,7 @@ def _generate_art_slot(slot_key, primary, subject, atlas_png, action_reference, 
         "shape": primary["shape"],
         "placement": primary["placement"],
         "reach": primary["reach"],
-        "eventFrame": combat_form.DEFAULT_EVENT_FRAME,
+        "eventFrame": primary.get("eventFrame", combat_form.DEFAULT_EVENT_FRAME),
     }
     if demo:
         sheet = combat_trace.demo_sheet()
@@ -1049,15 +1174,19 @@ def _generate_art_slot(slot_key, primary, subject, atlas_png, action_reference, 
         prompt = combat_form.draw_prompt(skill_stub, slot_key) + "\n" + combat_design.subject_contract(subject)
         cells, missing = None, {}
         for attempt in range(2):
+            gen_workers.check_cancelled(cancel_event)
             progress(f"正在绘制{label}「{primary['name']}」的动作和特效…")
             raw = draw(prompt, action_reference, slot_key, f"绘制{label}动作与特效")
             try:
                 with trace.step(f"切图并检查{label}动作") as stage:
-                    cells, missing = fox_sheet.slice_sheet(raw, fit_canvas=True, attack=True, recover_effects=True)
+                    cells, missing = fox_sheet.slice_sheet(raw, fit_canvas=True, attack=True, recover_effects=True,
+                                                           reuse_nearby_effects=reuse_nearby_effects)
                     if missing:
                         stage["result"] = {"保留": "已通过的动作帧和特效", "待补绘": list(missing.values())}
                         trace.image(stage, "已通过的动作与特效（待补绘格留空）", fox_sheet.pack_sheet(cells))
                 break
+            except fox_sheet.NoUsableEffectCells:
+                raise
             except ArtError as error:
                 if attempt:
                     raise
@@ -1080,20 +1209,24 @@ def _generate_art_slot(slot_key, primary, subject, atlas_png, action_reference, 
                 anchors = [{"x": 0.5, "y": 0.0}] * 5
                 stage["groundImpact"] = combat_form.ground_review(atlas_png, sheet, skill_stub)
                 trace.image(stage, "落地动作与五向贴地图集", sheet)
+        elif fast_local_anchors:
+            with trace.step(f"定位{label}释放点（极速本地轮廓）") as stage:
+                anchors = _fallback_anchors(sheet, skill_stub["eventFrame"], melee=melee)
+                stage["result"] = {"anchors": anchors}
         else:
             progress(f"正在定位{label}「{primary['name']}」的释放点…")
             ref = combat_form.release_reference(sheet, skill_stub["eventFrame"])
             validate_anchor = (lambda data: combat_form.resolve_melee_anchors(data, sheet, skill_stub["eventFrame"])) if melee else combat_form.checked_anchors
             try:
-                # Serialize concurrent vision anchor calls to avoid triggering upstream 503/timeout congestion.
-                with _ANCHOR_LOCK:
-                    anchors = combat_form.validated_text(
-                        ask, combat_form.anchors_prompt(skill_stub, melee=melee), "请定位这五帧的攻击起点。",
-                        validate_anchor, trace, f"AI 定位{label}释放点", ref
-                    )
+                anchors = combat_form.validated_text(
+                    ask, combat_form.anchors_prompt(skill_stub, melee=melee), "请定位这五帧的攻击起点。",
+                    validate_anchor, trace, f"AI 定位{label}释放点", ref
+                )
+            except gen_scheduler.JobCancelledError:
+                raise
             except Exception as error:
-                anchors = _fallback_anchors(sheet, skill_stub["eventFrame"], melee=melee)
                 with trace.step(f"定位{label}释放点（本地轮廓回退）") as stage:
+                    anchors = _fallback_anchors(sheet, skill_stub["eventFrame"], melee=melee)
                     stage["result"] = {
                         "原因": f"视觉模型未在时限内响应（{error}），已根据角色像素轮廓自动定位 5 向释放点。",
                         "anchors": anchors,
@@ -1176,9 +1309,11 @@ def pack_v4_form(atlas_png, compiled, melee_art, ranged_art):
     return combat_form.embed(atlas_png, payload)
 
 
-def _validated_blueprint(ask, system, original, rules, trace):
+def _validated_blueprint(ask, system, original, rules, trace, *, worker=None, cancel_event=None, progress=None):
     """Run LLM blueprint call with real-time itemized budget feedback on attempt 1 + guaranteed auto-fit on attempt 2."""
     prompt = system
+    ask = gen_workers.bind_worker(ask, worker, cancel_event, progress=progress)
+    trace = gen_workers.WorkerTrace(trace, worker, cancel_event)
     for attempt in range(2):
         raw = ask(prompt, original, "AI 设计 3.2 角色蓝图", None)
         try:
@@ -1211,56 +1346,74 @@ def _validated_blueprint(ask, system, original, rules, trace):
             prompt = system + f"\n上次输出未通过校验：{error}\n请修正并重新输出完整 JSON。"
 
 
-def generate(description, ask, draw, base, progress, trace, draw_error=ArtError, *, demo=False, room_rules=None):
-    """Run the 3.2 direct-chat character generation pipeline and return final v4 PNG bytes."""
+def _demo_compiled_blueprint(original, system, rules, rule_desc, trace):
+    with trace.step("AI 设计 3.2 角色蓝图（离线演示）",
+                    messages=[{"role": "system", "content": system}, {"role": "user", "content": original}]) as stage:
+        raw_blueprint = demo_blueprint(original)
+        stage["raw"] = json.dumps(raw_blueprint, ensure_ascii=False, indent=2)
+    with trace.step("编译魔女小屋蓝图") as stage:
+        compiled = compile_blueprint(raw_blueprint, original, rules, strict_budget=False, auto_fit=True)
+        ev = compiled["budget"]
+        stage["result"] = {
+            "角色名": compiled["name"], "主题": compiled["theme"], "路线": compiled["route_label"],
+            "房主房间规则": rule_desc, "技能点评估": f"{ev['spent']:.1f} / {ev['limit']} 点（{ev['issue'] or '竞技可用'}）",
+            "自动校准": compiled["budget_notes"], "节点数": len(compiled["design"]["nodes"]),
+            "基础属性": {"生命": compiled["design"]["health"], "移速": compiled["design"]["move"],
+                       "闪避": f"{compiled['design']['dodgeCount']}次/{compiled['design']['dodgeCooldown']:.2f}s"},
+            "技能概览": [{k: s[k] for k in ("binding", "name", "kind", "damage")} for s in compiled["skills"]],
+        }
+    return compiled
+
+
+def generate(description, ask, draw, base, progress, trace, draw_error=ArtError, *, demo=False, room_rules=None,
+             settings=None, cancel_event=None, use_coordinator=True):
     original = description.strip()
     rules = normalize_room_rules(room_rules)
-    limit = rules["skill_point_limit"]
-    rule_desc = "自由模式" if rules["free_mode"] else f"竞技上限 {limit} 点"
-    progress(f"正在按房主规则（{rule_desc}）设计 3.2 角色蓝图…")
-    system = blueprint_prompt(original, rules)
+    rule_desc = "自由模式" if rules["free_mode"] else f"竞技上限 {rules['skill_point_limit']} 点"
+    cancel_event = cancel_event if cancel_event is not None else threading.Event()
+    gen_workers.check_cancelled(cancel_event)
+    workers = gen_workers.ProgressAggregator(progress)
+    fast_local = bool((settings or {}).get("fast_local_anchors", False))
+    manifest = None
+    if use_coordinator:
+        progress("正在协调角色外观与技能…")
+        manifest = gen_coordinator.coordinate_chat(original, ask, trace, room_rules=rules, demo=demo,
+                                                   settings=settings, cancel_event=cancel_event)
 
-    if demo:
-        raw_blueprint = demo_blueprint(original)
-        with trace.step("AI 设计 3.2 角色蓝图（离线演示）",
-                        messages=[{"role": "system", "content": system}, {"role": "user", "content": original}]) as stage:
-            stage["raw"] = json.dumps(raw_blueprint, ensure_ascii=False, indent=2)
-        with trace.step("编译魔女小屋蓝图") as stage:
-            compiled = compile_blueprint(raw_blueprint, original, rules, strict_budget=False, auto_fit=True)
-            ev = compiled["budget"]
-            stage["result"] = {
-                "角色名": compiled["name"],
-                "主题": compiled["theme"],
-                "路线": compiled["route_label"],
-                "房主房间规则": rule_desc,
-                "技能点评估": f"{ev['spent']:.1f} / {ev['limit']} 点（{ev['issue'] or '竞技可用'}）",
-                "自动校准": compiled["budget_notes"],
-                "节点数": len(compiled["design"]["nodes"]),
-                "基础属性": {
-                    "生命": compiled["design"]["health"],
-                    "移速": compiled["design"]["move"],
-                    "闪避": f"{compiled['design']['dodgeCount']}次/{compiled['design']['dodgeCooldown']:.2f}s",
-                },
-                "技能概览": [{k: s[k] for k in ("binding", "name", "kind", "damage")} for s in compiled["skills"]],
-            }
-    else:
-        compiled = _validated_blueprint(ask, system, original, rules, trace)
+    def blueprint(report):
+        system = gen_coordinator.build_constrained_chat_blueprint_prompt(original, rules, manifest)
+        if demo:
+            return _demo_compiled_blueprint(original, system, rules, rule_desc,
+                                            gen_workers.WorkerTrace(trace, "blueprint", cancel_event))
+        return _validated_blueprint(ask, system, original, rules, trace, worker="blueprint",
+                                    cancel_event=cancel_event, progress=report)
 
-    trace.record["chat_pipeline"] = CHAT_PIPELINE_VERSION
-    trace.record["room_rules"] = rules
-    trace.record["route"] = compiled["route"]
-    trace.record["route_label"] = compiled["route_label"]
-    trace.save()
-
-    progress(f"正在绘制「{compiled['name']}」的五向底图…")
-    if demo:
-        atlas_png = combat_trace.demo_sheet()
-        reference = atlas_png
-        with trace.step("生成 30 帧角色底图（离线演示）") as stage:
-            trace.image(stage, "演示角色图集", atlas_png)
+    def base_art(report, prompt, subject):
+        with trace.step("生成 30 帧角色底图", worker="base_art") as stage:
+            if not demo:
+                return gen_workers.bind_worker(base, "base_art", cancel_event, progress=report)(prompt, subject)
+            atlas = combat_trace.demo_sheet()
+            trace.image(stage, "演示角色图集", atlas)
             stage["preview"] = "movement"
+            return atlas, atlas
+
+    design_task = workers.task("blueprint", "3.2 技能蓝图", blueprint)
+    if manifest is not None:
+        wave = gen_workers.run_parallel_wave({
+            "base_art": workers.task("base_art", "30 帧底图", base_art, manifest["base_prompt"], manifest["subject"]),
+            "blueprint": design_task,
+        }, cancel_event=cancel_event)
+        compiled, (atlas_png, reference) = wave["blueprint"], wave["base_art"]
+        # Keep subject consistent with the drawn Wave 1 base atlas for Wave 2 attack sheets.
+        compiled["subject"] = manifest["subject"]
     else:
-        atlas_png, reference = base(compiled["appearance"], compiled["subject"])
+        compiled = design_task()
+        gen_workers.check_cancelled(cancel_event)
+        atlas_png, reference = workers.task("base_art", "30 帧底图", base_art, compiled["appearance"], compiled["subject"])()
+    trace.record.update(chat_pipeline=CHAT_PIPELINE_VERSION, room_rules=rules, route=compiled["route"],
+                        route_label=compiled["route_label"],
+                        coordinator_source=manifest["source"] if manifest else ("fallback" if use_coordinator else "disabled"))
+    trace.save()
 
     melee_primary = compiled["melee_primary"]
     ranged_primary = compiled["ranged_primary"]
@@ -1270,30 +1423,20 @@ def generate(description, ask, draw, base, progress, trace, draw_error=ArtError,
         else reference
     )
 
-    melee_art, ranged_art = None, None
-    if melee_primary and ranged_primary:
-        progress(f"正在并行绘制「{compiled['name']}」的近战与远程动作图集…")
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            f_melee = pool.submit(_generate_art_slot, "melee", melee_primary, compiled["subject"],
-                                  atlas_png, action_reference, ask, draw, progress, trace, demo=demo)
-            f_ranged = pool.submit(_generate_art_slot, "ranged", ranged_primary, compiled["subject"],
-                                   atlas_png, action_reference, ask, draw, progress, trace, demo=demo)
-            melee_art = f_melee.result()
-            ranged_art = f_ranged.result()
-    elif melee_primary:
-        progress(f"正在绘制近战图集（已跳过远程）…")
-        melee_art = _generate_art_slot("melee", melee_primary, compiled["subject"],
-                                       atlas_png, action_reference, ask, draw, progress, trace, demo=demo)
-    elif ranged_primary:
-        progress(f"正在绘制远程图集（已跳过近战）…")
-        ranged_art = _generate_art_slot("ranged", ranged_primary, compiled["subject"],
-                                         atlas_png, action_reference, ask, draw, progress, trace, demo=demo)
-    else:
-        progress("纯外观路线：跳过攻击图集…")
+    def slot_art(report, slot, primary):
+        return _generate_art_slot(slot, primary, compiled["subject"], atlas_png, action_reference, ask, draw,
+                                  report, trace, demo=demo, fast_local_anchors=fast_local,
+                                  worker=slot + "_art", cancel_event=cancel_event)
+
+    tasks = {slot + "_art": workers.task(slot + "_art", label, slot_art, slot, primary)
+             for slot, label, primary in (("melee", "近战动作", melee_primary), ("ranged", "远程动作", ranged_primary))
+             if primary}
+    art = gen_workers.run_parallel_wave(tasks, cancel_event=cancel_event)
 
     progress("正在封装 3.2 魔女小屋形态 PNG…")
     with trace.step("打包 3.2 魔女小屋形态") as stage:
-        png = pack_v4_form(atlas_png, compiled, melee_art, ranged_art)
+        gen_workers.check_cancelled(cancel_event)
+        png = pack_v4_form(atlas_png, compiled, art.get("melee_art"), art.get("ranged_art"))
         trace.image(stage, "成品角色底图（原生 v4 魔女小屋格式）", png)
         stage["preview"] = "movement"
         ev = compiled["budget"]

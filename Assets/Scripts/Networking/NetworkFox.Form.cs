@@ -22,7 +22,7 @@ public sealed partial class NetworkFox
     private double nextUploadAt;
     private readonly HashSet<ulong> sendingForms = new();
 
-    public bool FormPanelOpen => ShopOpen || (workshop != null && workshop.IsOpen);
+    public bool FormPanelOpen => ShopOpen || workshop?.IsOpen == true || ChallengeStage.Active?.IsPanelOpen(this) == true;
     public string CurrentFormId => formId.Value.ToString();
     public bool FormUploading { get; private set; }
     public string FormNotice { get; private set; } = string.Empty;
@@ -82,7 +82,8 @@ public sealed partial class NetworkFox
         foxAnimator.SetForm(null);
         activeForm?.Dispose();
         activeForm = null;
-        serverForm = null;
+        serverForm = raidEntryForm = null;
+        hasRaidEntryForm = false;
         upload = download = null;
         FormUploading = false;
         sendingForms.Clear();
@@ -144,7 +145,7 @@ public sealed partial class NetworkFox
 
     internal bool TrySelectForm(byte[] png)
     {
-        if (!IsSpawned || !IsLocalHuman || FormUploading)
+        if (!IsSpawned || !IsLocalHuman || FormUploading || IsInChallenge)
             return false;
         if (FormsLocked)
         {
@@ -190,6 +191,7 @@ public sealed partial class NetworkFox
     [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
     private void BeginFormUploadRpc(FixedString128Bytes id, int size)
     {
+        if (IsInChallenge) { RejectFormRpc(new FixedString128Bytes("请使用本关角色库切换形态。")); return; }
         if (FormsLocked)
         {
             RejectFormRpc(new FixedString128Bytes(FormLockNotice));
@@ -221,6 +223,7 @@ public sealed partial class NetworkFox
     [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
     private void UploadFormChunkRpc(FixedString128Bytes id, int offset, byte[] part)
     {
+        if (IsInChallenge) return;
         if (upload == null || upload.Id != id.ToString())
             return;
         if (FormsLocked)
@@ -246,7 +249,31 @@ public sealed partial class NetworkFox
         pendingGeneratedPng = null;
     }
 
-    private bool InstallForm(byte[] png, FixedString128Bytes id, bool competitive = false, bool animate = true)
+    private bool hasRaidEntryForm;
+    private byte[] raidEntryForm;
+
+    internal void SaveRaidEntryForm()
+    {
+        hasRaidEntryForm = true;
+        raidEntryForm = serverForm;
+    }
+
+    private void RestoreRaidEntryForm()
+    {
+        if (!hasRaidEntryForm) return;
+        hasRaidEntryForm = false;
+        byte[] original = raidEntryForm;
+        raidEntryForm = null;
+        if (original == null)
+        {
+            serverForm = null;
+            formId.Value = default;
+        }
+        else
+            InstallForm(original, new FixedString128Bytes(FormAtlas.Hash(original)), animate: false);
+    }
+
+    internal bool InstallForm(byte[] png, FixedString128Bytes id, bool competitive = false, bool animate = true)
     {
         if (id == formId.Value)
             return true;
@@ -328,7 +355,7 @@ public sealed partial class NetworkFox
         {
             var replacement = new FormAtlas("联机形态", png);
             MatchArena arena = MatchArena.Active;
-            if (!replacement.HasEightDirections && !IsAiPlayer || competitive &&
+            if (replacement.Combat?.IsTdCard == true || !replacement.HasEightDirections && !IsAiPlayer || competitive &&
                 (arena != null ? arena.AdmissionIssue(replacement.Combat)
                     : replacement.Combat?.WorkshopCompetitiveIssue(WorkshopBudget.DefaultLimit)) != null)
             {

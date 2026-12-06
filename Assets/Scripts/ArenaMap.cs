@@ -7,8 +7,9 @@ internal static class ArenaMap
     internal const int Height = 38;
     internal const float PlayerRadius = .42f;
     internal const float MonsterRadius = .40f;
-    internal static readonly Vector2 Center = new(112f, 108f);
+    internal static readonly Vector2 Center = new(350f, 350f);
     internal static readonly Vector2 Portal = CapitalLayout.Entrances[CapitalLayout.ArenaEntrance].Center;
+    internal static readonly Vector2 RaidPortal = CapitalLayout.Entrances[CapitalLayout.RaidEntrance].Center;
     internal const float PortalNoticeRadius = 5f;
     internal static readonly Rect Field = new(Center - new Vector2(Width, Height) * .5f, new Vector2(Width, Height));
     internal static readonly Rect[] Buildings =

@@ -15,6 +15,13 @@ internal static class MoonlightHudStyle
     internal static readonly Color32 Mint = new(165, 217, 222, 255);
     internal static readonly Color32 Gold = new(234, 198, 138, 255);
 
+    internal static void ShadowText(Text label)
+    {
+        var shadow = label.gameObject.AddComponent<Shadow>();
+        shadow.effectColor = new Color32(9, 18, 24, 220);
+        shadow.effectDistance = new Vector2(1f, -1.5f);
+    }
+
     internal static void Frame(Image image, float cornerCut, Color32 fill, bool highlightTop = false)
     {
         image.sprite = null;

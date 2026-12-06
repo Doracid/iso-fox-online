@@ -31,7 +31,8 @@ public sealed partial class NetworkFox
     private uint chatSequence;
     private bool chatEditing;
     internal bool ChatInputActive => chatEditing;
-    private uint editingMageTurn;
+    private uint editingMageTurn, editingTdMatch;
+    private bool editingChallengeMessage;
     private int chatClosedFrame = -1;
     private FoxChatBubbles chat;
     private PlayfieldCamera chatCamera;
@@ -68,7 +69,8 @@ public sealed partial class NetworkFox
             chatCamera.FramingUpdated -= UpdateChatView;
         chatCamera = null;
         chatEditing = false;
-        editingMageTurn = 0;
+        editingMageTurn = editingTdMatch = 0;
+        editingChallengeMessage = false;
         chat?.Dispose();
         chat = null;
         Array.Clear(renderedChatTexts, 0, renderedChatTexts.Length);
@@ -78,7 +80,7 @@ public sealed partial class NetworkFox
 
     private void UpdateChatInput()
     {
-        if (FormPanelOpen || GameAudio.SettingsOpen || NicknameInputActive)
+        if (InTdBattle || FormPanelOpen || GameAudio.SettingsOpen || NicknameInputActive)
         {
             CancelChat();
             return;
@@ -90,37 +92,45 @@ public sealed partial class NetworkFox
         {
             if (Time.frameCount == chatClosedFrame || !Application.isFocused || !(Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter)))
                 return;
-
-            if (market != null && nearbyShop != 0)
+            if (!IsInChallenge && !InTdMatch && market != null && nearbyShop != 0)
             {
                 market.Show(nearbyShop, NetworkManager.ServerTime.Time);
                 return;
             }
             chatEditing = true;
-            editingMageTurn = workshop != null ? MageTurn : 0;
-            chat.BeginEdit(editingMageTurn != 0 ? GenerationDescriptionLimit : ChatInputField.Limit);
+            editingChallengeMessage = IsInChallenge && ChallengePhoneArmed;
+            editingTdMatch = InTdDesign ? TdMatchManager.Active.Round.MatchId : 0;
+            editingMageTurn = !IsInChallenge && editingTdMatch == 0 && workshop != null ? MageTurn : 0;
+            chat.BeginEdit(editingMageTurn != 0 || editingTdMatch != 0 || editingChallengeMessage
+                ? GenerationDescriptionLimit : ChatInputField.Limit);
             sentDraft = string.Empty;
             nextDraftAt = 0;
-            if (editingMageTurn == 0)
-                ChangeDraftRpc(true, default);
+            if (editingChallengeMessage)
+                ChangeChallengeDraftRpc(true, default);
+            else if (editingMageTurn == 0)
+                ChangeDraftRpc(true, editingTdMatch, default);
             else
                 ChangeMageDraftRpc(true, editingMageTurn, default);
         }
         else if (!Application.isFocused || chat.HasLostFocus
-            || (editingMageTurn != 0 && editingMageTurn != MageTurn))
+            || (editingMageTurn != 0 && editingMageTurn != MageTurn)
+            || editingTdMatch != (InTdDesign ? TdMatchManager.Active.Round.MatchId : 0))
         {
             CancelChat();
         }
         else
         {
-            string value = CleanChatText(chat.EditedText, editingMageTurn != 0 ? GenerationDescriptionLimit : ChatInputField.Limit);
+            string value = CleanChatText(chat.EditedText, editingMageTurn != 0 || editingTdMatch != 0 || editingChallengeMessage
+                ? GenerationDescriptionLimit : ChatInputField.Limit);
             if (value == sentDraft || Time.unscaledTimeAsDouble < nextDraftAt)
                 return;
 
             sentDraft = value;
             nextDraftAt = Time.unscaledTimeAsDouble + 0.08;
-            if (editingMageTurn == 0)
-                ChangeDraftRpc(true, new FixedString512Bytes(value));
+            if (editingChallengeMessage)
+                ChangeChallengeDraftRpc(true, new FixedString4096Bytes(value));
+            else if (editingMageTurn == 0)
+                ChangeDraftRpc(true, editingTdMatch, new FixedString4096Bytes(value));
             else
                 ChangeMageDraftRpc(true, editingMageTurn, new FixedString4096Bytes(value));
         }
@@ -148,8 +158,9 @@ public sealed partial class NetworkFox
         bool aboveHealthBar = InMatchArena && !deadInArena;
         float nameHeight = aboveHealthBar ? OverheadHealthBarHeight + OverheadHealthBarThickness * .5f
             : activeForm?.OverheadHeight ?? 1.48f;
-        chat.Layout(transform.position, nameHeight,
-            deadInArena || foxAnimator.Artwork.enabled,
+        Vector3 chatOrigin = IsInChallenge ? transform.position + Vector3.back * ChallengeElevation : transform.position;
+        chat.Layout(chatOrigin, nameHeight,
+            !InTdBattle && (deadInArena || foxAnimator.Artwork.enabled),
             OverheadNickname(NetworkManager.ServerTime.Time), CanBeginNickname, open, text, history.Count, readChatMessage,
             aboveHealthBar, !IsLocalHuman && remoteNicknameDraft != null,
             showNickname: !deadInArena, keepEditorOnScreen: deadInArena && IsLocalHuman);
@@ -203,12 +214,15 @@ public sealed partial class NetworkFox
         if (!chatEditing)
             return;
 
-        uint turn = editingMageTurn;
+        uint turn = editingMageTurn, matchId = editingTdMatch;
+        bool toPhone = editingChallengeMessage;
         EndChatEdit();
-        if (turn != 0)
+        if (toPhone)
+            SendChallengeWish(text);
+        else if (turn != 0)
             workshop?.GenerateAtMage(turn, CleanChatText(text, GenerationDescriptionLimit).Trim());
         else
-            SendChatRpc(new FixedString512Bytes(CleanChatText(text).Trim()));
+            SendChatRpc(matchId, new FixedString4096Bytes(CleanChatText(text, matchId == 0 ? ChatInputField.Limit : GenerationDescriptionLimit).Trim()));
     }
 
     private void CancelChat()
@@ -223,24 +237,37 @@ public sealed partial class NetworkFox
     {
         if (IsSpawned)
         {
-            if (editingMageTurn == 0)
-                ChangeDraftRpc(false, default);
+            if (editingChallengeMessage)
+                ChangeChallengeDraftRpc(false, default);
+            else if (editingMageTurn == 0)
+                ChangeDraftRpc(false, editingTdMatch, default);
             else
                 ChangeMageDraftRpc(false, editingMageTurn, default);
         }
         chatEditing = false;
-        editingMageTurn = 0;
+        editingMageTurn = editingTdMatch = 0;
+        editingChallengeMessage = false;
         // EventSystem can submit before this component sees the same Enter key in Update.
         chatClosedFrame = Time.frameCount;
         chat.EndEdit();
     }
 
     [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
-    private void ChangeDraftRpc(bool open, FixedString512Bytes value)
+    private void ChangeChallengeDraftRpc(bool open, FixedString4096Bytes value)
     {
+        if (!IsInChallenge) return;
+        draft.Value = open && challengePhoneReady
+            ? new FixedString4096Bytes(" " + CleanChatText(value.ToString(), GenerationDescriptionLimit)) : default;
+    }
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
+    private void ChangeDraftRpc(bool open, uint matchId, FixedString4096Bytes value)
+    {
+        if (!ChatContextCurrent(matchId)) return;
         serverDraftMageTurn = 0;
         // A prefixed space distinguishes an empty open editor from a closed draft.
-        draft.Value = open ? new FixedString4096Bytes(" " + CleanChatText(value.ToString())) : default;
+        draft.Value = open ? new FixedString4096Bytes(" " + CleanChatText(value.ToString(), matchId == 0 ? ChatInputField.Limit : GenerationDescriptionLimit)) : default;
+        if (matchId != 0) RefreshTdStatus();
     }
 
     [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
@@ -261,14 +288,23 @@ public sealed partial class NetworkFox
         draft.Value = new FixedString4096Bytes(" " + CleanChatText(value.ToString(), GenerationDescriptionLimit));
     }
 
+    private bool ChatContextCurrent(uint matchId) =>
+        matchId == 0 ? !InTdMatch : InTdDesign && TdMatchManager.Active.Round.MatchId == matchId;
+
     [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
-    private void SendChatRpc(FixedString512Bytes value)
+    private void SendChatRpc(uint matchId, FixedString4096Bytes value)
     {
+        if (!ChatContextCurrent(matchId)) return;
         draft.Value = default;
         serverDraftMageTurn = 0;
-        string text = CleanChatText(value.ToString()).Trim();
-        if (text.Length > 0)
-            AddChatMessage(text);
+        string text = CleanChatText(value.ToString(), matchId == 0 ? ChatInputField.Limit : GenerationDescriptionLimit).Trim();
+        if (text.Length == 0)
+        {
+            if (matchId != 0) RefreshTdStatus();
+            return;
+        }
+        AddChatMessage(text);
+        if (matchId != 0) SubmitTdPromptFromChat(text);
     }
 
     private void AddChatMessage(string text)

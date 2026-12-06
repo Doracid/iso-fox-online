@@ -279,7 +279,16 @@ def isolate_sprite(tile, pixels, groups, subject):
 
 
 def cutout(tile, *, require_single=False, keep_opaque=False):
-    tile, pixels, groups = foreground(tile, keep_opaque=keep_opaque)
+    if keep_opaque:
+        # Alpha already supplies the foreground mask. Exterior flood-fill changes only
+        # pixels below 128 alpha, all of which isolate_sprite discards anyway.
+        tile = tile.convert("RGBA")
+        pixels = list(tile.getdata())
+        groups = components(tile.getchannel("A").tobytes(), *tile.size)
+        if not groups:
+            raise ArtError("动画帧中没有找到完整角色。")
+    else:
+        tile, pixels, groups = foreground(tile, keep_opaque=False)
     subject = max(groups, key=lambda entry: len(entry[0]))
     _, bounds = subject
     if require_single and any(

@@ -28,7 +28,7 @@ internal sealed partial class MarketCounter
     Clerk clerk, visitor;
     internal int GuestFacing => guestFacing;
     internal Rect GuestFrame => guest.uvRect;
-    internal bool Trading=>Open && trade.activeSelf;
+    internal bool Trading=>Open && trade != null && trade.activeSelf;
     internal Vector2 Feet=>feet;
     internal Vector2 ClerkFeet=>clerk.Feet;
     internal void SetGuest(FoxAnimator source)=>guestSource=source;
@@ -134,12 +134,21 @@ internal sealed partial class MarketCounter
     }
     bool Allowed(Vector2 p)
     {
-        if(IsCivic)return p.x>=24 && p.x<=HallW-24 && p.y>=190 && p.y<=HallH-7 && Vector2.Distance(p,Seat)>24;
+        if(IsCivic)return p.x>=24 && p.x<=HallW-24 && p.y>=190 && p.y<=HallH-7 && (roomKind==5 || Vector2.Distance(p,Seat)>24);
         if(p.x<16 || p.x>HallW-16 || p.y<CounterFront+5 || p.y>HallH-6)return false;
         return true;
     }
     bool AtCounter=>feet.y<=CounterFront+30 && feet.x>=activeBench.xMin+8 && feet.x<=activeBench.xMax-8;
-    void Guide(){if(IsCivic){instructions.text=NearSeat?"Enter  与"+Resident+"交谈":Doormat.Contains(feet)?"WASD / 方向键  走动      Enter  离开":"去"+(roomKind==5?"左":"右")+"侧角落找"+Resident;return;}instructions.text=AtCounter?"Enter  与"+keeper.Name+"交谈":Doormat.Contains(feet)?"WASD / 方向键  走进店堂      Enter  离店":"WASD / 方向键  走动      到柜台前按 Enter";}
+    void Guide()
+    {
+        if (IsCivic)
+        {
+            instructions.text = roomKind == 6 && NearSeat ? "Enter  与" + Resident + "交谈"
+                : Doormat.Contains(feet) ? "WASD / 方向键  走动      Enter  离开"
+                : roomKind == 6 ? "去右侧角落找" + Resident : "WASD / 方向键  走动      Esc  离开";
+            return;
+        }
+        instructions.text=AtCounter?"Enter  与"+keeper.Name+"交谈":Doormat.Contains(feet)?"WASD / 方向键  走进店堂      Enter  离店":"WASD / 方向键  走动      到柜台前按 Enter";}
     internal void Walk(Vector2 input,float dt)
     {
         if(!Open)return;
@@ -150,6 +159,6 @@ internal sealed partial class MarketCounter
         guestPhase+=dt;DrawGuest(travel.sqrMagnitude>.00001f);
         clerk?.Tick(dt,Trading,new(Mathf.Clamp(feet.x,258,565),171));visitor?.Tick(dt,false,default);Guide();
     }
-    internal void Interact(){if(!Open||Trading)return;if(IsCivic){if(NearSeat)OpenDialogue();else if(Doormat.Contains(feet))Close();return;}if(AtCounter){trade.SetActive(true);Stock();receipt.text=keeper.Hello;}else if(Doormat.Contains(feet))Close();}
+    internal void Interact(){if(!Open||Trading)return;if(IsCivic){if(roomKind==6 && NearSeat)OpenDialogue();else if(Doormat.Contains(feet))Close();return;}if(AtCounter){trade.SetActive(true);Stock();receipt.text=keeper.Hello;}else if(Doormat.Contains(feet))Close();}
     internal void Back(){if(Trading){EndDialogue();trade.SetActive(false);UnityEngine.EventSystems.EventSystem.current?.SetSelectedGameObject(null);}else Close();}
 }

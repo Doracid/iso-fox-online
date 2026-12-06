@@ -37,7 +37,16 @@ internal static class EntrancePlazaValidation
                     }
                 }
             }
-            Debug.Log("Five roadside entrance plazas: bounds and walkable approaches verified.");
+            for (int index = 0; index < MatchArena.RaidCapacity; index++)
+            {
+                Vector2 landing = CapitalLayout.RaidReturn(index);
+                if (CapitalLayout.InsideEntrance(CapitalLayout.RaidEntrance, landing))
+                    throw new Exception($"Raid return restarts gathering: {index}");
+                foreach (Collider2D wall in walls)
+                    if (Vector2.Distance(wall.ClosestPoint(landing), landing) < ArenaMap.PlayerRadius)
+                        throw new Exception($"Raid return obstructed: {index}");
+            }
+            Debug.Log("Five roadside entrance plazas and the raid return points verified.");
         }
         finally { UnityEngine.Object.DestroyImmediate(root); }
     }

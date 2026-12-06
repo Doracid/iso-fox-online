@@ -450,7 +450,18 @@ internal sealed class ArenaView
         foreach (NetworkFox player in arena.Players)
             UpdatePlayer(player, activeCamera, friendlyTeam);
         bool inArena = followed != null && followed.InMatchArena && ArenaMap.Field.Contains(followed.transform.position);
-        camera?.FollowPlayer(followed != null ? followed.transform : null, inArena);
+        bool bossOverview = owner != null && owner.InMatchArena && owner.IsRaidBoss && !owner.IsRaidBossIncarnated
+            && arena.Round.GameMode == ArenaGameMode.BossRaid
+            && arena.Round.Phase is ArenaPhase.RaidPrep or ArenaPhase.Playing or ArenaPhase.Results;
+        if (bossOverview)
+        {
+            Rect field = ArenaMap.Field;
+            var bounds = new Bounds(field.center, new Vector3(field.width, field.height, 1f));
+            camera?.SetBossOverview(bounds, BossRaidHud.BossCameraPan, BossRaidHud.BossCameraZoom);
+        }
+        else
+            camera?.FollowPlayer(followed != null ? followed.transform : null, inArena);
+        inArena |= bossOverview;
         if (fieldVisuals.gameObject.activeSelf != inArena) fieldVisuals.gameObject.SetActive(inArena);
         if (portalVisual.activeSelf == inArena) portalVisual.SetActive(!inArena);
         if (owner != null && owner.InMatchArena && arena.Round.Phase == ArenaPhase.Results)
@@ -556,7 +567,7 @@ internal sealed class ArenaView
         if (spectatorOwner != owner) spectatedPlayer = null;
         spectatorOwner = owner;
         if (arena == null || arena.Round.Phase is not (ArenaPhase.Playing or ArenaPhase.Results)
-            || owner == null || !owner.InMatchArena || owner.ArenaAlive)
+            || owner == null || !owner.InMatchArena || owner.ArenaAlive || (owner.IsRaidBoss && !owner.IsRaidBossIncarnated))
         {
             spectatedPlayer = null;
             return;
@@ -620,7 +631,8 @@ internal sealed class ArenaView
     private void UpdateSpectatorControls(MatchArena arena)
     {
         if (spectatorControls == null) return;
-        bool show = arena.Playing && spectatorOwner != null && spectatorOwner.InMatchArena && !spectatorOwner.ArenaAlive;
+        bool show = arena.Playing && spectatorOwner != null && spectatorOwner.InMatchArena
+            && !spectatorOwner.ArenaAlive && !(spectatorOwner.IsRaidBoss && !spectatorOwner.IsRaidBossIncarnated);
         spectatorControls.gameObject.SetActive(show);
         if (!show) return;
         previousSpectator.interactable = nextSpectator.interactable = spectatorCandidates.Count > 1;
@@ -685,7 +697,7 @@ internal sealed class ArenaView
                 PlaceHudMarker(item.BotIcon, activeCamera, player.TrialPosition, player.OverheadHealthBarHeight + .70f);
             }
         }
-        if (!alive && item.WasAlive)
+        if (!alive && item.WasAlive && !(player.IsRaidBoss && !player.IsRaidBossIncarnated))
             SpriteDeathEffect.Play(art, parent: DeathEffects());
         if (art.enabled != alive)
             player.SetArenaBodyVisible(alive);
@@ -790,18 +802,25 @@ internal sealed class ArenaView
         ArenaRound state = arena.Round;
         bool connected = player != null;
         bool inside = connected && player.InMatchArena;
-        bool near = connected && !inside && Vector2.Distance(player.TrialPosition, ArenaMap.Portal) <= ArenaMap.PortalNoticeRadius;
-        bool showPracticeLink = false;
-        if (connected && !inside && !player.ChatInputActive && !player.FormPanelOpen && !player.NicknameInputActive
-            && !GameAudio.SettingsOpen && player.TryGetPracticeLink(out Vector2 marker, out bool returning))
+        bool nearRaid = connected && !inside && Vector2.Distance(player.TrialPosition, ArenaMap.RaidPortal) <= ArenaMap.PortalNoticeRadius;
+        bool near = nearRaid || (connected && !inside && Vector2.Distance(player.TrialPosition, ArenaMap.Portal) <= ArenaMap.PortalNoticeRadius);
+        Vector2 trialPortal = CapitalLayout.Entrances[CapitalLayout.TrialEntrance].Center;
+        bool inSurvival = connected && player.IsInSurvivalTrial;
+        bool nearTrial = connected && !inside && !inSurvival && !player.InTdMatch && !player.IsInChallenge
+            && Vector2.Distance(player.TrialPosition, trialPortal) <= ArenaMap.PortalNoticeRadius;
+        practiceLink.gameObject.SetActive(inSurvival || nearTrial);
+        if (inSurvival)
         {
-            bool chinese = canvas.GetComponent<HudLanguage>()?.ChineseFont != null;
-            practiceLink.text = returning ? (chinese ? "F  返回原街区" : "F  Return to district")
-                : (chinese ? "F  前往试炼场" : "F  Go to trial ground");
-            PlaceHudMarker(practiceLink, activeCamera, marker, 1.47f);
-            showPracticeLink = true;
+            practiceLink.text = $"试炼场　生命 {Mathf.CeilToInt(player.SurvivalHealth)} / {Mathf.CeilToInt(player.SurvivalMaxHealth)}　Esc 退出";
+            PlaceHudMarker(practiceLink, activeCamera, player.TrialPosition, 2.05f);
         }
-        practiceLink.gameObject.SetActive(showPracticeLink);
+        else if (nearTrial)
+        {
+            double until = player.SurvivalEntranceAt;
+            practiceLink.text = until > 0d ? $"试炼场 · {Mathf.Clamp(Mathf.CeilToInt((float)(until - player.ArenaTime)), 1, 3)} 秒"
+                : "试炼场 · 进圈停留 3 秒";
+            PlaceHudMarker(practiceLink, activeCamera, trialPortal, 2.35f);
+        }
         UpdateLowHealthVignette(player, arena.Playing);
         UpdateBuffLabel(player, arena.Playing);
         portal.gameObject.SetActive(near);
@@ -818,20 +837,26 @@ internal sealed class ArenaView
         result.gameObject.SetActive(showResult);
         if (near)
         {
+            bool matchingCountdown = (state.GameMode == ArenaGameMode.BossRaid) == nearRaid;
+            int gathered = nearRaid ? state.RaidGathered : state.Ready;
             string status = state.Phase switch
             {
-                ArenaPhase.Countdown => Mathf.Clamp(Mathf.CeilToInt((float)(state.Until - player.ArenaTime)), 1, 3).ToString(),
-                ArenaPhase.Playing or ArenaPhase.Results => "对局进行中",
-                _ => state.Total == 1 ? string.Empty : $"集合 {state.Ready} / {state.Total}"
+                ArenaPhase.Countdown when matchingCountdown => Mathf.Clamp(Mathf.CeilToInt((float)(state.Until - player.ArenaTime)), 1, 3).ToString(),
+                ArenaPhase.RaidPrep or ArenaPhase.Playing or ArenaPhase.Results => "对局进行中",
+                _ => state.Total <= 1 ? string.Empty : $"集合 {gathered} / {state.Total}"
             };
-            if (state.Phase == ArenaPhase.Lobby && state.AdmissionNotice.Length != 0)
+            if (nearRaid && state.Phase == ArenaPhase.Lobby && state.Total > MatchArena.RaidCapacity)
+                status = $"讨伐最多 {MatchArena.RaidCapacity} 名玩家";
+            if (!nearRaid && state.Phase == ArenaPhase.Lobby && state.AdmissionNotice.Length != 0)
                 status = state.AdmissionNotice.ToString();
-            string heading = arena.FreeMode ? "竞技场 · 自由模式" : "竞技场 · 竞技模式";
+            string heading = nearRaid ? "魔王讨伐 (1vN)"
+                : arena.FreeMode ? "竞技场 · 自由模式" : "竞技场 · 竞技模式";
             portal.text = status.Length == 0 ? heading : heading + "\n" + status;
-            PlaceHudMarker(portal, activeCamera, ArenaMap.Portal, 2.35f);
+            PlaceHudMarker(portal, activeCamera, nearRaid ? ArenaMap.RaidPortal : ArenaMap.Portal, 2.35f);
         }
         if (inside)
         {
+            waveLabel.enabled = state.GameMode != ArenaGameMode.BossRaid;
             bool spawningStopped = state.PoisonStartedAt > 0d;
             if (renderedWave != state.Wave || renderedSpawningStopped != spawningStopped)
             {
@@ -861,7 +886,7 @@ internal sealed class ArenaView
         }
         bool down = inside && !player.ArenaAlive;
         int dodgeCap = player != null ? player.DodgeCount : NetworkFox.DodgeCapacity;
-        bool showCharges = connected && !down && dodgeCap > 0;
+        bool showCharges = connected && !player.InTdMatch && !down && dodgeCap > 0;
         dodgeDisplay.Root.gameObject.SetActive(showCharges);
         if (showCharges)
             dodgeDisplay.Update(player.DodgeStatus, dodgeCap, player.ArenaTime, inside);
@@ -1050,10 +1075,18 @@ internal sealed class ArenaView
                 Reset();
                 renderedTeam = team;
             }
+            for (int i = members.Count - 1; i >= 0; i--)
+            {
+                if (members[i] != null && members[i].IsRaidBoss && !members[i].IsRaidBossIncarnated)
+                {
+                    Reset();
+                    break;
+                }
+            }
             // Keep each member's block in place for the round, including after death or disconnect.
             foreach (NetworkFox player in roster)
             {
-                if (player == null || !player.IsSpawned || player.ArenaTeam != team || members.Contains(player))
+                if (player == null || !player.IsSpawned || (player.IsRaidBoss && !player.IsRaidBossIncarnated) || player.ArenaTeam != team || members.Contains(player))
                     continue;
                 int index = members.Count;
                 if (index == blocks.Count)

@@ -14,7 +14,13 @@ public sealed partial class NetworkFox : NetworkBehaviour
     [SerializeField] private GameObject ownerMarker;
 
     private readonly NetworkVariable<byte> pose = new(DownRight);
-    private readonly NetworkVariable<int> practiceOrigin = new(-1, NetworkVariableReadPermission.Owner);
+    private readonly NetworkVariable<double> survivalEntranceAt = new(0d, NetworkVariableReadPermission.Owner);
+    private readonly NetworkVariable<float> survivalHealth = new();
+    private double survivalHitAt;
+    internal bool IsInSurvivalTrial => survivalHealth.Value > 0f;
+    internal float SurvivalHealth => survivalHealth.Value;
+    internal float SurvivalMaxHealth => EquippedCombat?.MaxHealth ?? MatchArena.FullHealth;
+    internal double SurvivalEntranceAt => survivalEntranceAt.Value;
 
     private Rigidbody2D body;
     private FoxAnimator foxAnimator;
@@ -33,6 +39,9 @@ public sealed partial class NetworkFox : NetworkBehaviour
     {
         InitializeChat();
         arenaPickups = new NetworkList<ArenaPickup>();
+        tdCardPreviews = new NetworkList<TdCardPreviewEntry>();
+        tdMatchCards = new NetworkList<TdDeckCardEntry>();
+        challengeRoles = new NetworkList<ChallengeRole>(readPerm: NetworkVariableReadPermission.Owner);
         body = GetComponent<Rigidbody2D>();
         foxAnimator = GetComponent<FoxAnimator>();
     }
@@ -51,11 +60,14 @@ public sealed partial class NetworkFox : NetworkBehaviour
         OpenShareWorkshop();
         OpenTrialCombat();
         OpenMatchArena();
+        OpenChallenge();
+        tdSlot.OnValueChanged += TdSlotChanged;
+        TdSlotChanged(-1, tdSlot.Value);
+        TdMatchManager.Active?.Join(this, CarriesTrialState);
         if (IsLocalHuman && GameObject.Find("HUD")?.GetComponent<Canvas>() is Canvas hud)
         {
             market = new MarketCounter(hud);
             market.SetGuest(foxAnimator);
-            market.Commission = text => workshop != null && workshop.GenerateAtMage(0, text);
         }
     }
 
@@ -66,6 +78,9 @@ public sealed partial class NetworkFox : NetworkBehaviour
         workshopTransforming = false;
         market?.Dispose();
         market = null;
+        TdMatchManager.Active?.Leave(this);
+        tdSlot.OnValueChanged -= TdSlotChanged;
+        CloseChallenge();
         CloseMatchArena();
         CloseNickname();
         CloseChatView();
@@ -82,7 +97,7 @@ public sealed partial class NetworkFox : NetworkBehaviour
         if (IsLocalHuman)
         {
             UpdateNicknameInput();
-            bool mayShop = !InMatchArena && !IsInTrialZone && !GameAudio.SettingsOpen && !IsTransforming && !NicknameInputActive && !chatEditing && workshop?.IsOpen != true;
+            bool mayShop = !InMatchArena && !InTdMatch && !IsInChallenge && !IsInTrialZone && !IsInSurvivalTrial && !GameAudio.SettingsOpen && !IsTransforming && !NicknameInputActive && !chatEditing && workshop?.IsOpen != true;
             nearbyShop = mayShop ? CapitalScenery.NearShop(TrialPosition) : 0;
             bool wasShopping = ShopOpen;
             if (wasShopping)
@@ -96,14 +111,18 @@ public sealed partial class NetworkFox : NetworkBehaviour
                 }
             }
             market?.Hint(nearbyShop);
+            market?.Work(TrialPosition, mayShop && !wasShopping && !FormPanelOpen && Application.isFocused,
+                Input.GetKeyDown(KeyCode.F), Time.unscaledTimeAsDouble);
             market?.Resize();
             if (!wasShopping) UpdateChatInput();
-            bool canMove = Application.isFocused && !chatEditing && !NicknameInputActive && !FormPanelOpen && !GameAudio.SettingsOpen && MayFight;
-            if (canMove && Input.GetKeyDown(KeyCode.F) && TryGetPracticeLink(out _, out bool returning))
-                UsePracticeLinkRpc(returning);
+            bool canMove = Application.isFocused && !chatEditing && !NicknameInputActive && !FormPanelOpen && !GameAudio.SettingsOpen && (InTdDesign || MayFight);
+            if (IsInSurvivalTrial && Application.isFocused && !chatEditing && !NicknameInputActive
+                && !FormPanelOpen && !GameAudio.SettingsOpen && Input.GetKeyDown(KeyCode.Escape))
+                ExitSurvivalTrialRpc();
             Vector2 movement = PlayerMovement.ReadScreenInput();
             SendInput(canMove ? movement : Vector2.zero);
-            UpdateDodgeInput(movement, canMove);
+            UpdateChallengeInputs(canMove);
+            UpdateDodgeInput(movement, canMove && !InTdDesign && (!IsInChallenge || ChallengeState.Phase == 0 && !IsTypingText()));
             UpdateTrialInput();
         }
 
@@ -119,57 +138,80 @@ public sealed partial class NetworkFox : NetworkBehaviour
                 TryEquipGeneratedForm();
             if (!dodging && pendingInput != Neutral)
                 facing = pendingInput;
-            bool moving = motionDuration <= 0f && body.linearVelocity.sqrMagnitude > 0.01f;
+            bool moving = InTdDesign ? designWalking : motionDuration <= 0f
+                && (IsInChallenge ? challengeVelocity : body.linearVelocity).sqrMagnitude > .01f;
             byte state = (byte)(facing | (moving ? Running : 0));
             if (pose.Value != state)
                 pose.Value = state;
-            UpdateChatLifetime(moving);
+            UpdateChatLifetime(moving || isRaidBoss.Value);
             if (GenerationActive && Time.unscaledTimeAsDouble >= transformationDeadline)
                 FailGeneration(serverGenerationSequence, "等待变身完成超时，请重试。");
         }
 
         ApplyPose();
+        if (tdBodyHidden != InTdBattle)
+        {
+            tdBodyHidden = InTdBattle;
+            SetArenaBodyVisible(!tdBodyHidden && (!InMatchArena || ArenaAlive));
+        }
+        StepChallengeArt();
         UpdateForms();
         UpdateShareWorkshop();
     }
 
-    internal bool TryGetPracticeLink(out Vector2 marker, out bool returning)
+    private void UpdateSurvivalEntrance()
     {
-        marker = default;
-        returning = false;
-        if (!IsSpawned || IsAiPlayer || InMatchArena || TrialCombatArena.FormArena == null)
-            return false;
-
-        Vector2 position = TrialPosition;
-        if (practiceOrigin.Value >= 0 && CapitalLayout.PracticeReturn.Contains(position))
+        if (!CanEnterSurvivalTrial())
         {
-            marker = CapitalLayout.PracticeReturn.center;
-            returning = true;
-            return true;
+            if (survivalEntranceAt.Value != 0d) survivalEntranceAt.Value = 0d;
+            return;
         }
 
-        if (!CapitalLayout.InsideEntrance(CapitalLayout.TrialEntrance, position)) return false;
-        marker = CapitalLayout.Entrances[CapitalLayout.TrialEntrance].Center;
-        return true;
+        double now = ArenaTime;
+        if (survivalEntranceAt.Value == 0d)
+        {
+            survivalEntranceAt.Value = now + CapitalLayout.EntranceSeconds;
+            return;
+        }
+        if (now < survivalEntranceAt.Value) return;
+
+        Vector2 start = CapitalLayout.SurvivalTrial.center + Vector2.down * 5f;
+        if (!TryPracticeLanding(start, out Vector2 landing)) return;
+        survivalEntranceAt.Value = 0d;
+        survivalHealth.Value = SurvivalMaxHealth;
+        survivalHitAt = now + 1.2d;
+        ResetArenaActions();
+        Warp(landing);
+    }
+
+    private bool CanEnterSurvivalTrial() => !IsAiPlayer && !IsInSurvivalTrial && !InMatchArena
+        && !InTdMatch && !IsInChallenge && !IsTransforming && !GenerationActive && upload == null
+        && TrialCombatArena.FormArena != null && CapitalLayout.InsideEntrance(CapitalLayout.TrialEntrance, TrialPosition);
+
+    internal void TakeSurvivalDamage(float damage)
+    {
+        double now = ArenaTime;
+        if (!IsServer || !IsInSurvivalTrial || now < survivalHitAt || dodging) return;
+        survivalHitAt = now + .85d;
+        float remaining = survivalHealth.Value - damage;
+        if (remaining <= 0f) ExitSurvivalTrial();
+        else survivalHealth.Value = remaining;
     }
 
     [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
-    private void UsePracticeLinkRpc(bool returning)
+    private void ExitSurvivalTrialRpc()
     {
-        if (dodging || motionDuration > 0f || IsTransforming || !TryGetPracticeLink(out _, out bool canReturn)
-            || returning != canReturn)
-            return;
+        if (IsInSurvivalTrial) ExitSurvivalTrial();
+    }
 
-        int slot = returning ? practiceOrigin.Value : CapitalLayout.TrialEntrance;
-        Vector2 destination = returning ? CapitalLayout.Entrances[slot].Center : CapitalLayout.PracticeReturn.center;
-        if (!TryPracticeLanding(destination, out Vector2 landing)) return;
-
-        practiceOrigin.Value = returning ? -1 : slot;
-        pendingInput = Neutral;
-        ClearWorkshopPress();
-        combatEpoch++;
-        foxAnimator.CancelAttack();
-        Warp(landing);
+    private void ExitSurvivalTrial()
+    {
+        Vector2 entrance = CapitalLayout.Entrances[CapitalLayout.TrialEntrance].Center;
+        Vector2 street = new(0f, entrance.y);
+        survivalHealth.Value = 0f;
+        survivalEntranceAt.Value = 0d;
+        ResetArenaActions();
+        Warp(TryPracticeLanding(street, out Vector2 landing) ? landing : CapitalLayout.Spawn);
     }
 
     private static bool TryPracticeLanding(Vector2 center, out Vector2 landing)
@@ -208,11 +250,41 @@ public sealed partial class NetworkFox : NetworkBehaviour
         UpdateArenaTimedBuffs();
         if (Time.unscaledTimeAsDouble - inputReceivedAt > InputTimeout)
             pendingInput = Neutral;
+        if (InTdDesign)
+        {
+            var map = TdMatchManager.Active.DesignMap;
+            var delta = PlayerMovement.ToPlaneDirection(Decode(pendingInput)) * (speed * Time.fixedDeltaTime);
+            Vector2 from = body.position;
+            Vector2 next = map.Slide(from, delta, TdBoardMap.DesignRadius);
+            body.linearVelocity = Vector2.zero;
+            body.position = next;
+            designWalking = (next - from).sqrMagnitude > .000001f;
+            return;
+        }
+        if (InTdBattle)
+        {
+            body.linearVelocity = Vector2.zero;
+            return;
+        }
+        UpdateSurvivalEntrance();
+        UpdateChallengeEntrance();
+        if (AdvanceChallengeMotion()) return;
         if (AdvanceArenaMotion())
             return;
-        body.linearVelocity = !MayFight || Time.unscaledTimeAsDouble < trialHitStopUntil
-            ? Vector2.zero
-            : PlayerMovement.ToPlaneDirection(Decode(pendingInput)) * (speed * (EquippedCombat?.MoveMultiplier ?? 1f) * FormMovement);
+        if (!MayFight || Time.unscaledTimeAsDouble < trialHitStopUntil)
+        {
+            body.linearVelocity = Vector2.zero;
+            return;
+        }
+        float moveSpeed = speed * (EquippedCombat?.MoveMultiplier ?? 1f) * FormMovement;
+        Vector2 desiredDir = FormWorld != null && FormWorld.TryGetFearDirection(CombatId, TrialPosition, out Vector2 fleeDir)
+            ? fleeDir
+            : PlayerMovement.ToPlaneDirection(Decode(pendingInput));
+        Vector2 desiredVelocity = desiredDir * moveSpeed;
+        if (FormWorld != null && FormWorld.IsOiled(CombatId))
+            body.linearVelocity = Vector2.Lerp(body.linearVelocity, desiredVelocity, Mathf.Clamp01(Time.fixedDeltaTime * 3.8f));
+        else
+            body.linearVelocity = desiredVelocity;
     }
 
     private void SendInput(Vector2 input)

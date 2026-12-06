@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -17,6 +18,14 @@ IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 
 class LibTVError(ValueError):
     pass
+
+
+class LibTVTemporaryError(LibTVError):
+    """The CLI lost contact with the provider or the provider is temporarily busy."""
+
+
+class LibTVPreparationError(LibTVTemporaryError):
+    """No paid generation has been submitted yet."""
 
 
 def configured(directory):
@@ -69,7 +78,7 @@ def command(directory, arguments, step, timeout=60):
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
     except subprocess.TimeoutExpired as error:
-        raise LibTVError(f"LibTV {step}超时，请在画布查看进度。") from error
+        raise LibTVTemporaryError(f"LibTV {step}超时，请在画布查看进度。") from error
     except OSError as error:
         raise LibTVError(f"无法启动 LibTV CLI 完成{step}。") from error
     if completed.returncode:
@@ -78,6 +87,11 @@ def command(directory, arguments, step, timeout=60):
             raise LibTVError("LibTV 登录已失效，请在测试台重新连接。")
         if any(word in log for word in ("积分不足", "余额不足", "insufficient credit", "insufficient balance")):
             raise LibTVError("LibTV 当前账户积分不足。")
+        if "403" in log or "forbidden" in log:
+            raise LibTVError("LibTV 拒绝访问，请检查画布或模型权限。")
+        if re.search(r"\b(408|429|500|502|503|504|52[0-4])\b", log) or any(word in log for word in
+                ("timed out", "connection reset", "connection refused", "rate limit", "断开连接")):
+            raise LibTVTemporaryError(f"LibTV {step}暂时不可用。")
         if "入边组合校验失败" in log:
             raise LibTVError("LibTV 拒绝了参考图连线，请检查模型的图生图设置。")
         raise LibTVError(f"LibTV {step}失败，请检查 LibTV 画布或账户状态。")
@@ -110,7 +124,7 @@ def canvas_id(directory):
     return project
 
 
-def draw(directory, folder, record, *, maximum_bytes, on_canvas=None):
+def draw(directory, folder, record, *, maximum_bytes, on_canvas=None, retry_wait=None):
     import msvcrt
 
     # The game and lab run in different Python processes and share this canvas.
@@ -119,11 +133,11 @@ def draw(directory, folder, record, *, maximum_bytes, on_canvas=None):
         try:
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError as error:
-            raise LibTVError("LibTV 正在生成另一个精灵，请等它完成后重试。") from error
-        return draw_on_canvas(directory, folder, record, maximum_bytes, on_canvas)
+            raise LibTVPreparationError("LibTV 正在生成另一个精灵，请等它完成后重试。") from error
+        return draw_on_canvas(directory, folder, record, maximum_bytes, on_canvas, retry_wait)
 
 
-def draw_on_canvas(directory, folder, record, maximum_bytes, on_canvas):
+def prepare_node(directory, folder, record, on_canvas):
     project = canvas_id(directory)
     if on_canvas:
         on_canvas(project)
@@ -142,10 +156,30 @@ def draw_on_canvas(directory, folder, record, maximum_bytes, on_canvas):
                         "--prompt=" + record["prompt"], "--set", "model=" + MODEL_NAME,
                         "--set", "ratio=4:3", "--set", "quality=2K", "--set", "count=1",
                         "--set", "background=transparent", *input_mode, *links], "创建生成节点")
-    command(directory, ["node", node, *section, "--run"], "生成精灵表", timeout=300)
+    return node, section
+
+
+def draw_on_canvas(directory, folder, record, maximum_bytes, on_canvas, retry_wait=None):
+    try:
+        node, section = prepare_node(directory, folder, record, on_canvas)
+    except LibTVTemporaryError as error:
+        raise LibTVPreparationError(str(error)) from error
+    try:
+        command(directory, ["node", node, *section, "--run"], "生成精灵表", timeout=300)
+    except LibTVTemporaryError:
+        if retry_wait is None:
+            raise
+        # The provider may already have billed this node. Retrieve its existing output.
+        retry_wait("查询原生成节点")
     with TemporaryDirectory(dir=folder) as output:
-        command(directory, ["download", "--node", node, *section, "--out", output,
-                            "--without-ai-watermark"], "下载精灵表")
+        args = ["download", "--node", node, *section, "--out", output, "--without-ai-watermark"]
+        try:
+            command(directory, args, "下载精灵表")
+        except LibTVTemporaryError:
+            if retry_wait is None:
+                raise
+            retry_wait("下载原节点图片")
+            command(directory, args, "下载精灵表")
         files = [file for file in Path(output).iterdir() if file.is_file() and file.suffix.lower() in IMAGE_EXTENSIONS]
         if len(files) != 1:
             raise LibTVError("LibTV 没有返回单张图片，请在画布查看结果。")

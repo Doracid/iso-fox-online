@@ -45,14 +45,16 @@ public sealed partial class NetworkFox
         public string stage;
         public string route_label;
         public int pipeline_version;
-        public bool configured;
+        public bool configured, td_pipeline, can_resume, playable_ready, base_ready;
+        public TdBlueprintPreview blueprint_preview;
+        public int queue_position;
         public bool room_workshop;
         public bool workshop_pipeline;
     }
 
     public bool RequestGeneration(uint turn, uint sequence, string description)
     {
-        if (!IsSpawned || !IsLocalHuman || FormsLocked || string.IsNullOrWhiteSpace(description)
+        if (!IsSpawned || !IsLocalHuman || FormsLocked || IsInChallenge || string.IsNullOrWhiteSpace(description)
             || description.Length > GenerationDescriptionLimit)
             return false;
         generatedDownload = null;
@@ -62,7 +64,7 @@ public sealed partial class NetworkFox
 
     internal bool RequestWorkshopGeneration(uint sequence, string payload)
     {
-        if (!IsSpawned || !IsLocalHuman || FormsLocked || IsTransforming || workshop?.MageGenerating == true
+        if (!IsSpawned || !IsLocalHuman || FormsLocked || IsInChallenge || IsTransforming || workshop?.MageGenerating == true
             || string.IsNullOrWhiteSpace(payload)
             || System.Text.Encoding.UTF8.GetByteCount(payload) > WorkshopPayloadByteLimit)
             return false;
@@ -270,13 +272,18 @@ public sealed partial class NetworkFox
         }
     }
 
-    private IEnumerator SendGenerationRequest(UnityWebRequest request)
+    private static void ConfigureGenerationRequest(UnityWebRequest request)
     {
         request.timeout = 20;
         request.redirectLimit = 0;
         string token = Environment.GetEnvironmentVariable("AI_SERVICE_TOKEN");
         if (!string.IsNullOrEmpty(token))
             request.SetRequestHeader("Authorization", "Bearer " + token);
+    }
+
+    private IEnumerator SendGenerationRequest(UnityWebRequest request)
+    {
+        ConfigureGenerationRequest(request);
         generationHttp = request;
         try
         {

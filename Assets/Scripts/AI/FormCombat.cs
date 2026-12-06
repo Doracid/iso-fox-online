@@ -11,6 +11,8 @@ internal sealed class FormCombat
     public string role, style;
     public float health, move;
     public FormAttack melee;
+    public TdCardData tdCard;
+    internal bool IsTdCard => version == 5 && tdCard != null;
 
     internal float MaxHealth => version >= 3 ? health : MatchArena.FullHealth;
     internal float MoveMultiplier => version >= 3 ? move : 1f;
@@ -177,8 +179,14 @@ internal sealed class FormCombat
             {
                 if (result != null || size == 0)
                     throw new InvalidDataException("战斗配置重复或为空。");
-                result = JsonUtility.FromJson<FormCombat>(Encoding.UTF8.GetString(png, pos + 8, size));
-                if (result == null || result.version is not (1 or 2 or 3 or 4) || result.melee == null || result.ranged == null)
+                string json = Encoding.UTF8.GetString(png, pos + 8, size);
+#if COMBAT_SIMULATION
+                result = System.Text.Json.JsonSerializer.Deserialize<FormCombat>(json, new System.Text.Json.JsonSerializerOptions { IncludeFields = true });
+#else
+                result = JsonUtility.FromJson<FormCombat>(json);
+#endif
+                if (result == null || result.version is not (1 or 2 or 3 or 4 or 5) || result.melee == null || result.ranged == null
+                    || result.version == 5 && (result.tdCard?.basicAttack == null || result.tdCard.ultimate == null))
                     throw new InvalidDataException("形态战斗配置版本或技能槽无效。");
             }
             pos += size + 12;
@@ -195,6 +203,20 @@ internal sealed class FormCombat
 
     internal void Load(FormAtlas form)
     {
+        if (version == 5)
+        {
+            if (form != null && !form.IsFoxSheet || !FormMechanic.Within(health, .001f, float.MaxValue)
+                || !FormMechanic.Within(move, 0, float.MaxValue))
+                throw new InvalidDataException("塔防形态基础数据无效。");
+            tdCard.Validate();
+            try
+            {
+                tdCard.basicAttack.ResolveAttack(form);
+                if (tdCard.ultimate.ultimateType == "instant") tdCard.ultimate.instantAttack.ResolveAttack(form);
+            }
+            catch { Release(); throw; }
+            return;
+        }
         if (!form.IsFoxSheet)
             throw new InvalidDataException("战斗形态需要五个源朝向。");
 #if !COMBAT_SIMULATION
@@ -236,6 +258,12 @@ internal sealed class FormCombat
 
     internal void Release()
     {
+        if (IsTdCard)
+        {
+            tdCard.basicAttack?.Release();
+            tdCard.ultimate?.instantAttack?.Release();
+            return;
+        }
         melee?.Release();
         ranged?.Release();
 #if !COMBAT_SIMULATION
@@ -325,18 +353,47 @@ internal sealed class FormAttack
     internal bool TracksAllies => trackingTarget == "ally" || string.IsNullOrEmpty(trackingTarget)
         && effects != null && Array.Exists(effects, e => e != null && e.IsAllyShield);
     internal float TrackingTurnSpeed => trackingTurnSpeed == 0f ? (TracksAllies ? 720f : 120f) : trackingTurnSpeed;
+    internal bool IsTrackedHeal(FormMechanic e) => TdAttack && TracksTargets && TracksAllies && e.kind == "heal"
+        && e.trigger is "hit" or "ally" or "release";
+    private bool HitsAlly(FormMechanic e) => e.HitsAlly || IsTrackedHeal(e);
     internal bool HasAllyEffects { get; private set; }
     internal bool WorkshopUtility { get; set; }
     internal int WorkshopNodeId { get; set; }
     internal bool Modern { get; private set; }
-    internal void PrepareWorkshop()
+    internal bool TdAttack { get; set; }
+    // Per-cast parameters may outlive the buff that created the projectile.
+    // Artwork remains owned by the deck's resolved attack for the match.
+    internal FormAttack TdCastVariant(float rangeBonus, FormMechanic[] additional)
     {
+        var copy = (FormAttack)MemberwiseClone();
+        copy.reach += rangeBonus;
+        copy.distance += rangeBonus;
+        if (additional != null && additional.Length > 0)
+        {
+            var combined = new System.Collections.Generic.List<FormMechanic>(effects);
+            foreach (var effect in additional)
+                if (effect.trigger != "release") combined.Add(effect);
+            copy.effects = combined.ToArray();
+            copy.HasAllyEffects = Array.Exists(copy.effects, copy.HitsAlly);
+        }
+        copy.sprites = null;
+        copy.texture = null;
+        copy.overlayTexture = null;
+        copy.ownedOverlay = null;
+        copy.artworkSource = this;
+        Retain();
+        copy.references = 1;
+        return copy;
+    }
+    internal void PrepareWorkshop(bool? validateRanged = null)
+    {
+        if (validateRanged.HasValue) ValidateMechanics(validateRanged.Value);
         Modern = true;
-        HasAllyEffects = Array.Exists(effects, effect => effect.HitsAlly);
+        HasAllyEffects = Array.Exists(effects, HitsAlly);
         references = 1;
     }
     private FormAttack artworkSource;
-    internal bool HasArtwork => sprites != null || artworkSource != null;
+    internal bool HasArtwork => sprites != null || artworkSource?.HasArtwork == true;
     internal void AttachWorkshopArtwork(FormAttack source)
     {
         if (source?.HasArtwork != true) return;
@@ -344,7 +401,8 @@ internal sealed class FormAttack
         source.Retain();
         eventFrame = source.eventFrame;
     }
-    internal Sprite[] Overlay { get; private set; }
+    private Sprite[] ownedOverlay;
+    internal Sprite[] Overlay => ownedOverlay ?? (TdAttack ? artworkSource?.Overlay : null);
     internal Color? ProjectileTint { get; private set; }
     private Texture2D overlayTexture;
 
@@ -458,7 +516,7 @@ internal sealed class FormAttack
             : !Within(reach, Modern ? .001f : .25f, Modern ? float.MaxValue : 4f)
                 || !Within(angle, Modern ? 0f : 10f, 360f) || shape is not ("sector" or "thrust" or "circle"))
             throw new InvalidDataException("攻击判定参数无效。");
-        if (burstCount != 0 || burstInterval != 0f)
+        if (TdAttack ? HasBurst : burstCount != 0 || burstInterval != 0f)
         {
             if (!Modern || !ranged || burstCount < 2 || !Within(burstInterval, .001f, float.MaxValue))
                 throw new InvalidDataException("远程连射发数或发射间隔无效。");
@@ -536,6 +594,7 @@ internal sealed class FormAttack
 #if COMBAT_SIMULATION
     internal void PrepareSimulation(bool ranged, int version)
     {
+        references = 1;
         Modern = version == 3;
         if (enabled && Modern)
             ValidateMechanics(ranged);
@@ -548,7 +607,7 @@ internal sealed class FormAttack
             || !Within(trackingTurnSpeed, 0f, float.MaxValue)
             || TracksSelf && (!ranged || flight != "return" || fieldOnly || aimedImpact)
             || TracksTargets && (!ranged || fieldOnly || aimedImpact || flight == "return")
-            || TracksTargets && TracksAllies && (effects == null || !Array.Exists(effects, e => e != null && e.IsAllyShield)))
+            || TracksTargets && TracksAllies && (effects == null || !Array.Exists(effects, e => e != null && (e.IsAllyShield || TdAttack && e.kind == "heal"))))
             throw new InvalidDataException("追踪弹参数无效，追踪队友需要命中队友的护盾效果。");
         if (effects == null
             || dashDistance != 0f && (ranged || action != "dash"
@@ -556,21 +615,22 @@ internal sealed class FormAttack
             || !ranged && !string.IsNullOrEmpty(placement) && placement is not ("ground" or "body")
             || (ranged
                 ? flight is not ("straight" or "pierce" or "ricochet" or "split" or "return" or "homing")
-                    || aimedImpact && flight is not ("straight" or "pierce") || pierce != (flight == "pierce")
+                    || aimedImpact && flight is not ("straight" or "pierce") || !TdAttack && pierce != (flight == "pierce")
                 : action is not ("normal" or "dash" or "multi" or "delayed" or "parry" or "charge")
                     || action == "multi" && strikes < 2))
             throw new InvalidDataException("形态攻击方式无效。");
-        var seen = new System.Collections.Generic.HashSet<(string, string)>();
+        // v5 stores an ordered list of effect nodes. Two nodes can share a trigger and kind.
+        var seen = TdAttack ? null : new System.Collections.Generic.HashSet<(string, string)>();
         foreach (FormMechanic mechanic in effects)
         {
-            if (mechanic == null || !seen.Add((mechanic.kind, mechanic.trigger)))
+            if (mechanic == null || seen != null && !seen.Add((mechanic.kind, mechanic.trigger)))
                 throw new InvalidDataException("形态效果重复或为空。");
-            mechanic.Validate(ranged);
+            mechanic.Validate(ranged, tdAttack: TdAttack);
         }
-        HasAllyEffects = Array.Exists(effects, effect => effect.HitsAlly);
+        HasAllyEffects = Array.Exists(effects, HitsAlly);
         if (fieldAtAim && !fieldOnly)
             throw new InvalidDataException("指定落点只能用于地面释放技能。");
-        if (fieldOnly && (!ranged || damage != 0f || HasBurst || limitedRange || aimedImpact || flight != "straight"
+        if (fieldOnly && (!ranged || damage != 0f || HasBurst || !TdAttack && limitedRange || aimedImpact || flight != "straight"
             || effects.Length == 0 || Array.Exists(effects, effect => !effect.IsField || effect.trigger != "release")))
             throw new InvalidDataException("地面释放技能只能在出招时创建区域效果。");
         if (string.IsNullOrEmpty(artSheet))
@@ -602,7 +662,7 @@ internal sealed class FormAttack
         overlayTexture.Apply(false, true);
         overlayTexture.filterMode = FilterMode.Point;
         overlayTexture.wrapMode = TextureWrapMode.Clamp;
-        Overlay = new Sprite[4];
+        ownedOverlay = new Sprite[4];
         for (int i = 0; i < Overlay.Length; i++)
             Overlay[i] = Sprite.Create(overlayTexture, new Rect(i * 48, 0, 48, 48), Vector2.one * .5f,
                 48f, 0, SpriteMeshType.FullRect);
@@ -622,8 +682,8 @@ internal sealed class FormAttack
                     FormAtlas.DestroyOwned(sprite);
         if (texture != null)
             FormAtlas.DestroyOwned(texture);
-        if (Overlay != null)
-            foreach (Sprite sprite in Overlay)
+        if (ownedOverlay != null)
+            foreach (Sprite sprite in ownedOverlay)
                 if (sprite != null)
                     FormAtlas.DestroyOwned(sprite);
         if (overlayTexture != null)

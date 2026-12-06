@@ -61,23 +61,57 @@ internal static class MarketValidation
             {
                 if(!found[kind])throw new Exception("Blocked civic doorway: "+kind);
                 ui.Show(kind,0);
-                var target=kind==5?new Vector2(244,316):new Vector2(578,328);
-                for(int tick=0;tick<110 && Vector2.Distance(ui.Feet,target)>4;tick++)ui.Walk((target-ui.Feet)*new Vector2(1,-1),.02f);
+                var target = kind == 5 ? new Vector2(244, 282) : new Vector2(578, 328);
+                for (int tick = 0; tick < 110 && Vector2.Distance(ui.Feet, target) > 4; tick++)
+                    ui.Walk((target - ui.Feet) * new Vector2(1, -1), .02f);
                 ui.Interact();
-                if(!ui.Trading)throw new Exception("Seated resident unreachable: "+kind);
-                var field=root.GetComponentInChildren<CompositionInputField>(); field.text="你好";
-                Button FindButton(string title)=>Array.Find(root.GetComponentsInChildren<Button>(),b=>b.gameObject.name==title);
-                int commissions=0;ui.Commission=s=>{commissions++;return true;};
+                if (kind == 5)
+                {
+                    if (Vector2.Distance(ui.Feet, target) > 4f || ui.Trading
+                        || root.GetComponentInChildren<CompositionInputField>(true) != null
+                        || Array.Exists(root.GetComponentsInChildren<RawImage>(true), image => image.name == "FloorWitch"))
+                        throw new Exception("The chapel still has a resident, dialogue, or a blocked seat.");
+                    ui.Back();
+                    if (ui.Open) throw new Exception("The empty chapel does not close with Escape.");
+                    continue;
+                }
+                if (!ui.Trading) throw new Exception("Library resident unreachable.");
+                var field = root.GetComponentInChildren<CompositionInputField>();
+                field.text = "你好";
+                Button FindButton(string title) => Array.Find(root.GetComponentsInChildren<Button>(), b => b.gameObject.name == title);
                 FindButton("发送私聊").onClick.Invoke();
-                if(commissions!=0 || field.text!="你好" || !Array.Exists(root.GetComponentsInChildren<Text>(),t=>t.text.Contains("消息未发送"))) throw new Exception("Offline dialogue route failed");
-                var commission=FindButton("用此描述委托 AI 变身");if(kind==5){commission.onClick.Invoke();if(commissions!=1)throw new Exception("Commission not submitted");}else if(commission!=null)throw new Exception("Historian offered transformation");
-                ui.Back();ui.Close();
+                if (field.text != "你好" || !Array.Exists(root.GetComponentsInChildren<Text>(), t => t.text.Contains("消息未发送")))
+                    throw new Exception("Offline dialogue route failed");
+                if (FindButton("用此描述委托 AI 变身") != null) throw new Exception("Historian offered transformation");
+                ui.Back();
+                ui.Close();
             }
             var item=ValleyMarket.Shops[1].Stock[0];int start=purse.coins;
             if(!purse.Buy(item)||purse.coins!=start-item.Price||purse.Count(item.Id)!=1)throw new Exception("Purchase failed");
             var copy=JsonUtility.FromJson<ValleyMarket.Purse>(JsonUtility.ToJson(purse));copy.coins=0;
             if(copy.Buy(item)||copy.Count(item.Id)!=1||copy.coins!=0)throw new Exception("Insufficient funds changed purse");
-            Debug.Log("Market verified: all four shop doors, counters, keeper shifts, art, purchase and insufficient funds.");
+            foreach (var site in ValleyMarket.Worksites)
+            {
+                if (!CapitalLayout.Field.Contains(site.Position) || !site.Nearby(site.Position)
+                    || Resources.Load<Texture2D>("Market/" + site.Art) == null)
+                    throw new Exception("Missing worksite: " + site.Name);
+                foreach (var collider in colliders)
+                    if (Vector2.Distance(collider.ClosestPoint(site.Position), site.Position) < ArenaMap.PlayerRadius)
+                        throw new Exception("Blocked work pad: " + site.Name);
+                var shift = new ValleyMarket.ShiftClock();
+                shift.Step(site, true, 0);
+                if (shift.Step(null, false, site.Seconds) != 0 || shift.Step(site, false, 100) != 0)
+                    throw new Exception("Cancelled work paid out");
+                shift.Step(site, true, 100);
+                if (shift.Step(site, true, 101) != 0 || shift.Step(site, false, 100 + site.Seconds) != site.Pay
+                    || shift.Step(site, false, 200) != 0) throw new Exception("Incorrect work payment");
+                copy.coins = site.Pay;
+                if (!copy.Buy(item)) throw new Exception("Wages cannot buy bread");
+                var reload = JsonUtility.FromJson<ValleyMarket.Purse>(JsonUtility.ToJson(copy));
+                if (reload.coins != site.Pay - item.Price || reload.Count(item.Id) != copy.Count(item.Id))
+                    throw new Exception("Work and purchase did not round-trip");
+            }
+            Debug.Log("Market verified: shops, worksites, shift payment, cancellation and shopping.");
         }finally{ui.Dispose();UnityEngine.Object.DestroyImmediate(root);UnityEngine.Object.DestroyImmediate(walls);}
     }
 }

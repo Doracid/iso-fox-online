@@ -39,7 +39,7 @@ internal struct TrialTargetState : INetworkSerializable, IEquatable<TrialTargetS
         && DissolveDuration == other.DissolveDuration && DissolveSpread == other.DissolveSpread;
 }
 
-public sealed class TrialCombatArena : MonoBehaviour
+public sealed partial class TrialCombatArena : MonoBehaviour
 {
     private const float ProjectileRangeMargin = 1f;
     private const ulong MovingDummy = ulong.MaxValue - 2;
@@ -147,7 +147,9 @@ public sealed class TrialCombatArena : MonoBehaviour
     internal static TrialCombatArena Active { get; private set; }
     internal static TrialCombatArena FormArena { get; private set; }
     internal bool IsFormArena => formGround != null;
-    private Bounds Area => IsFormArena ? formGround.bounds : WhiteboxTrialZone.Active.GroundBounds;
+    private Bounds Area => IsFormArena
+        ? new Bounds(CapitalLayout.SurvivalTrial.center, CapitalLayout.SurvivalTrial.size)
+        : WhiteboxTrialZone.Active.GroundBounds;
     internal Vector3 MarkerPosition => new(Area.center.x, Area.min.y + 1.1f, 0f);
     private readonly List<Shot> shots = new();
     private readonly List<PracticeTarget> targets = new(2);
@@ -163,13 +165,15 @@ public sealed class TrialCombatArena : MonoBehaviour
 
     private void Awake()
     {
-        if (!enablePracticeTargets)
+        if (IsFormArena) BuildSurvivalTrial();
+        if (!enablePracticeTargets && !IsFormArena)
         {
             if (dummy != null) dummy.enabled = false;
             if (movingDummy != null) movingDummy.enabled = false;
             return;
         }
-        targets.Add(new PracticeTarget(dummy, FormCombatWorld.Dummy, transform));
+        if (dummy != null)
+            targets.Add(new PracticeTarget(dummy, FormCombatWorld.Dummy, transform));
         if (movingDummy != null && IsFormArena)
             targets.Add(new PracticeTarget(movingDummy, MovingDummy, transform));
     }
@@ -204,6 +208,8 @@ public sealed class TrialCombatArena : MonoBehaviour
             item.Shadow?.Dispose();
         if (flashMaterial != null)
             Destroy(flashMaterial);
+        if (survivalMesh != null) Destroy(survivalMesh);
+        if (survivalMaterial != null) Destroy(survivalMaterial);
     }
 
     internal void AttachHost(NetworkFox player)
@@ -213,7 +219,7 @@ public sealed class TrialCombatArena : MonoBehaviour
         CombatWorld ??= new FormCombatWorld((byte)(IsFormArena ? 0 : 1), () => host != null ? host.ArenaTime : 0d,
             LiveFormActors, ApplyFormDamage, FormTravel, static (_, _) => true, evt => host?.FormVisualRpc(evt),
             CanStandForForm, MoveFormActor, moveTravel: MoveTravelForForm,
-            areaBounds: IsFormArena ? null : () =>
+            areaBounds: () =>
             {
                 Bounds bounds = Area;
                 return Rect.MinMaxRect(bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y);
@@ -223,12 +229,21 @@ public sealed class TrialCombatArena : MonoBehaviour
         shots.Clear();
         nextShot = 0;
         foreach (PracticeTarget item in targets)
-            ResetTarget(item);
+        {
+            if (!IsFormArena) ResetTarget(item);
+            else
+            {
+                item.State = default;
+                item.RespawnAt = 0;
+                PublishTarget(item);
+            }
+        }
     }
 
     internal void ClearRoom()
     {
         host = null;
+        survivalRunning = false;
         CombatWorld?.Reset();
         formEffects?.Dispose();
         formEffects = null;
@@ -299,8 +314,13 @@ public sealed class TrialCombatArena : MonoBehaviour
             return;
 
         double now = Time.unscaledTimeAsDouble;
-        foreach (PracticeTarget item in targets)
-            AdvanceTarget(item, now);
+        if (IsFormArena)
+        {
+            if (!AdvanceSurvivalTrial(now)) return;
+        }
+        else
+            foreach (PracticeTarget item in targets)
+                AdvanceTarget(item, now);
         CombatWorld?.Tick(Time.fixedDeltaTime);
         for (int index = 0; index < shots.Count;)
         {
@@ -358,7 +378,7 @@ public sealed class TrialCombatArena : MonoBehaviour
             {
                 float maxHp = player.EquippedCombat?.MaxHealth ?? MatchArena.FullHealth;
                 list.Add(new FormCombatWorld.Actor(player.OwnerClientId, 1, player.TrialPosition, .35f,
-                    player: player, health: maxHp, maxHealth: maxHp));
+                    player: player, health: player.IsInSurvivalTrial ? player.SurvivalHealth : maxHp, maxHealth: maxHp));
             }
         return list;
     }
@@ -387,6 +407,9 @@ public sealed class TrialCombatArena : MonoBehaviour
     {
         if (IsFormArena)
         {
+            Rect play = CapitalLayout.SurvivalTrial;
+            if (point.x < play.xMin + radius || point.x > play.xMax - radius
+                || point.y < play.yMin + radius || point.y > play.yMax - radius) return false;
             int hits = Physics2D.OverlapCircle(point, Mathf.Max(.05f, radius - .02f), SolidFilter, formOverlapHits);
             for (int i = 0; i < hits; i++)
                 if (IsStaticObstacle(formOverlapHits[i])) return false;
@@ -631,17 +654,6 @@ public sealed class TrialCombatArena : MonoBehaviour
         float margin = Mathf.Min(target.radius, Mathf.Min(area.extents.x, area.extents.y));
         point = new Vector2(Mathf.Clamp(point.x, area.min.x + margin, area.max.x - margin),
             Mathf.Clamp(point.y, area.min.y + margin, area.max.y - margin));
-        if (IsFormArena && WhiteboxTrialZone.Active != null)
-        {
-            Bounds trial = WhiteboxTrialZone.Active.GroundBounds;
-            if (point.x > trial.min.x - margin && point.y < trial.max.y + margin)
-            {
-                if (point.x - trial.min.x < trial.max.y - point.y)
-                    point.x = trial.min.x - margin;
-                else
-                    point.y = trial.max.y + margin;
-            }
-        }
         return point;
     }
 

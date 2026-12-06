@@ -132,6 +132,23 @@ internal sealed class FormEffectsView : IDisposable
         FormVisual.whiffbacklash => new(.76f, .28f, .92f, 1f),
         FormVisual.vulnerable => new(.95f, .28f, .58f, 1f),
         FormVisual.friendlyfire => new(1f, .64f, .18f, 1f),
+        FormVisual.taunt => new(.95f, .22f, .22f, 1f),
+        FormVisual.silence => new(.88f, .18f, .46f, 1f),
+        FormVisual.chill => new(.42f, .82f, 1f, 1f),
+        FormVisual.freeze => new(.56f, .92f, 1f, 1f),
+        FormVisual.tether => new(.54f, .36f, .96f, 1f),
+        FormVisual.purge => new(1f, .92f, .46f, 1f),
+        FormVisual.reflect => new(.62f, .96f, .92f, 1f),
+        FormVisual.blind => new(.26f, .22f, .36f, 1f),
+        FormVisual.fear => new(.66f, .18f, .74f, 1f),
+        FormVisual.stealth => new(.48f, .56f, .72f, .65f),
+        FormVisual.conductive => new(.24f, .68f, .98f, 1f),
+        FormVisual.oiled => new(.28f, .22f, .18f, 1f),
+        FormVisual.thorns => new(.34f, .76f, .38f, 1f),
+        FormVisual.soul_link => new(.86f, .44f, .94f, 1f),
+        FormVisual.stasis => new(.96f, .84f, .36f, 1f),
+        FormVisual.magnetize => new(.40f, .58f, .98f, 1f),
+        FormVisual.contagion => new(.48f, .84f, .24f, 1f),
         _ => new(.41f, .41f, .68f, 1f)
     };
 
@@ -146,11 +163,170 @@ internal sealed class FormEffectsView : IDisposable
             return icons[kind] = CreateBrokenShieldSprite();
         Texture2D texture = Resources.Load<Texture2D>("FormVfx/" + kind);
         if (texture == null)
-            return null;
+            return icons[kind] = CreateProceduralMechanicSprite(kind);
         texture.filterMode = FilterMode.Point;
         sprite = Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height), Vector2.one * .5f, texture.width);
         icons[kind] = sprite;
         return sprite;
+    }
+
+    private static Sprite CreateProceduralMechanicSprite(FormVisual kind)
+    {
+        string[] rows = kind switch
+        {
+            FormVisual.taunt => new[]
+            {
+                "......OOOO......", ".....OCCCCO.....", "....OCWWWWCO....", "....OCWWWWCO....",
+                "....OCCCCCCo....", ".....OCCCCC.....", ".....OCCCCO.....", ".....OCCCCO.....",
+                "......OCCO......", "......OCCO......", ".......OO.......", "......OOOO......",
+                ".....OCWWCO.....", ".....OCCCCO.....", "......OOOO......", "................"
+            },
+            FormVisual.silence => new[]
+            {
+                "....OOOOOOOO....", "..OOCWWWWWWCOO..", ".OCWWCCCCCCWWCO.", ".OCWOOCCCCOOWCO.",
+                "OCWCOOCCCCOOCWCO", "OCWCCOOCCOOCCWCO", "OCWCCCOOOOCCEWCO", "OCWCCCCOOCCCCWCO",
+                "OCWCCCOOOOCCEWCO", "OCWCCOOCCOOCCWCO", "OCWCOOCCCCOOCWCO", ".OCWOOCCCCOOWCO.",
+                ".OCWWCCCCCCWWCO.", "..OOCWWWWWWCOO..", "....OOOOOOOO....", "................"
+            },
+            FormVisual.chill or FormVisual.freeze => new[]
+            {
+                ".......OO.......", "......OCWO......", "..OO..OCWO..OO..", "..OCW.OCWO.WCO..",
+                "...OCWOCWOCWO...", "....OOCWWCOO....", ".OOOOOCWWCOOOOO.", "OCCCCWWWWWWCCCCO",
+                ".OOOOOCWWCOOOOO.", "....OOCWWCOO....", "...OCWOCWOCWO...", "..OCW.OCWO.WCO..",
+                "..OO..OCWO..OO..", "......OCWO......", ".......OO.......", "................"
+            },
+            FormVisual.tether => new[]
+            {
+                "....OOOO........", "...OCWWCO.......", "..OCW..WCO......", "..OCW..WCO......",
+                "...OCWWCO.......", "....OOCCOOOO....", "......OOCWWCO...", ".......OCW.WCO..",
+                "......OCW..WCO..", ".....OCWWCOOO...", "....OOOOCCOO....", "...OCWWCO.......",
+                "..OCW..WCO......", "...OCWWCO.......", "....OOOO........", "................"
+            },
+            FormVisual.purge => new[]
+            {
+                ".......OO.......", "......OCWO......", "......OCWO......", "...OO.OCWO.OO...",
+                "...OCWOCWOCWO...", "....OOCWWCOO....", ".OOOOOWWWWOOOOO.", "OCCCWWWWWWWWCCCO",
+                ".OOOOOWWWWOOOOO.", "....OOCWWCOO....", "...OCWOCWOCWO...", "...OO.OCWO.OO...",
+                "......OCWO......", "......OCWO......", ".......OO.......", "................"
+            },
+            FormVisual.reflect => new[]
+            {
+                "....OOOOOOOO....", "...OCWWWWWWCO...", "..OCWCCCCCCWCO..", "..OCWCCWWCCWCO..",
+                "..OCWCWWWWCWCO..", "..OCWCWWWWCWCO..", "..OCWCCWWCCWCO..", "...OCWCCCCWCO...",
+                "...OCWCCCCWCO...", "....OCWCCWCO....", ".....OCWWCO.....", "......OCCO......",
+                ".......OO.......", "................", "................", "................"
+            },
+            FormVisual.blind => new[]
+            {
+                "................", "....OOOOOOOO....", "..OOCWWWWWWCOO..", ".OCWCCCCCCCCWCO.",
+                "OCWCCOOCCOOCCWCO", "OCWCO..OO..OCWCO", "OCWCO.O..O.OCWCO", "OCWCCOOOOOOCCWCO",
+                ".OCWCCCCCCCCWCO.", "..OOCWWWWWWCOO..", "....OOOOOOOO....", "..OOO......OOO..",
+                "...OOO....OOO...", "....OOOOOOOO....", "................", "................"
+            },
+            FormVisual.fear => new[]
+            {
+                "....OOOOOOOO....", "...OCWWWWWWCO...", "..OCWCCCCCCWCO..", "..OCWOOWWOOWCO..",
+                "..OCWOOWWOOWCO..", "..OCWCCCCCCWCO..", "...OCWCCCCWCO...", "...OCWOOOWWCO...",
+                "....OCWWWWCO....", "....OCWOOOWO....", ".....OOOOOO.....", "................",
+                "................", "................", "................", "................"
+            },
+            FormVisual.stealth => new[]
+            {
+                "......OOOO......", "....OOCWWCOO....", "...OCWCCCCWCO...", "..OCWCCCCCCWCO..",
+                "..OCWOCCCCOWCO..", "..OCWCCCCCCWCO..", "..OCWCCCCCCWCO..", "...OCWCCCCWCO...",
+                "...OC.OC.OC.O...", "...O..O..O..O...", "................", "................",
+                "................", "................", "................", "................"
+            },
+            FormVisual.conductive => new[]
+            {
+                "........OOOO....", ".......OCWCO....", "......OCWCO.....", ".....OCWCO......",
+                "....OCWCO.......", "...OCWWWOOOO....", "...OCWWWWWWCO...", "......OOOCWCO...",
+                "........OCWCO...", ".......OCWCO....", "......OCWCO.....", ".....OCWCO......",
+                "....OCWCO.......", "....OOOO........", "................", "................"
+            },
+            FormVisual.oiled => new[]
+            {
+                ".......OO.......", "......OCCO......", ".....OCWWCO.....", "....OCWCCWCO....",
+                "...OCWCCCCWCO...", "..OCWWCCCCCWCO..", "..OCWCCCCCCWCO..", "..OCWCCCCCCWCO..",
+                "..OCWCCCCCCWCO..", "...OCWCCCCWCO...", "....OCCCCCCo....", ".....OOOOOO.....",
+                "................", "................", "................", "................"
+            },
+            FormVisual.thorns => new[]
+            {
+                ".......OO.......", "..OO..OCWO..OO..", "..OCW.OCWO.WCO..", "...OCWOCWOCWO...",
+                "....OCCCCCCo....", ".OOOCCCCCCCCOOO.", "OCCCWWCCCCWWCCCO", ".OOOCCCCCCCCOOO.",
+                "....OCCCCCCo....", "...OCWOCWOCWO...", "..OCW.OCWO.WCO..", "..OO..OCWO..OO..",
+                ".......OO.......", "................", "................", "................"
+            },
+            FormVisual.soul_link => new[]
+            {
+                "................", "..OOOO....OOOO..", ".OCWWCO..OCWWCO.", "OCW..WCOOCW..WCO",
+                "OCW..WCCCCW..WCO", "OCW..WCCCCW..WCO", "OCW..WCOOCW..WCO", ".OCWWCO..OCWWCO.",
+                "..OOOO....OOOO..", "................", "................", "................",
+                "................", "................", "................", "................"
+            },
+            FormVisual.stasis => new[]
+            {
+                "..OOOOOOOOOOOO..", "..OCWWWWWWWWCO..", "...OCCCCCCCCO...", "....OCWWWWCO....",
+                ".....OCWWCO.....", "......OCCO......", ".......OO.......", "......OCCO......",
+                ".....OCWWCO.....", "....OCWWWWCO....", "...OCCCCCCCCO...", "..OCWWWWWWWWCO..",
+                "..OOOOOOOOOOOO..", "................", "................", "................"
+            },
+            FormVisual.magnetize => new[]
+            {
+                "..OOOO....OOOO..", "..OCWO....OWCO..", "..OCWO....OWCO..", "..OCWO....OWCO..",
+                "..OCWO....OWCO..", "..OCWO....OWCO..", "..OCWO....OWCO..", "..OCWO....OWCO..",
+                "...OCWO..OWCO...", "...OCWWCCWWCO...", "....OCWWWWCO....", ".....OOOOOO.....",
+                "................", "................", "................", "................"
+            },
+            FormVisual.contagion => new[]
+            {
+                ".....OOOOOO.....", "....OCWWWWCO....", "....OCWCCWCO....", ".....OCCCCO.....",
+                "..OOO.OCCO.OOO..", ".OCWCO.OO.OCWCO.", ".OCWCCOOOOCCWCO.", "..OOOOCWWCOOOO..",
+                ".....OCWWCO.....", ".....OCCCCO.....", "....OCW..WCO....", "....OOO..OOO....",
+                "................", "................", "................", "................"
+            },
+            _ => new[]
+            {
+                ".......OO.......", "......OCWO......", ".....OCWWCO.....", "....OCWWWWCO....",
+                "...OCWWCCWWCO...", "..OCWWCCCCWWCO..", "...OCWWCCWWCO...", "....OCWWWWCO....",
+                ".....OCWWCO.....", "......OCWO......", ".......OO.......", "................",
+                "................", "................", "................", "................"
+            }
+        };
+
+        const int size = 16;
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+        {
+            name = "MechanicVfx_" + kind,
+            filterMode = FilterMode.Point,
+            wrapMode = TextureWrapMode.Clamp
+        };
+        Color tint = Tint(kind);
+        Color32 outline = new(18, 16, 28, 255);
+        Color32 core = tint;
+        core.a = 255;
+        Color32 bright = Color.Lerp(tint, Color.white, .62f);
+        bright.a = 255;
+        var pixels = new Color32[size * size];
+        for (int y = 0; y < size && y < rows.Length; y++)
+        {
+            string row = rows[y];
+            int py = (size - 1 - y) * size;
+            for (int x = 0; x < size && x < row.Length; x++)
+            {
+                pixels[py + x] = row[x] switch
+                {
+                    'O' or 'o' => outline,
+                    'C' or 'E' => core,
+                    'W' => bright,
+                    _ => default
+                };
+            }
+        }
+        tex.SetPixels32(pixels);
+        tex.Apply(false, true);
+        return Sprite.Create(tex, new Rect(0, 0, size, size), Vector2.one * .5f, size, 0, SpriteMeshType.FullRect);
     }
 
     private static Sprite CreateShieldSprite()
@@ -269,7 +445,7 @@ internal sealed class FormEffectsView : IDisposable
     }
 
     internal void Show(FormVfxEvent evt, double now, float speed = 25f, bool shotFallback = false,
-        Color? trailTint = null, bool friendlyTrap = true)
+        Color? trailTint = null, bool friendlyTrap = true, FormAttack tdSkill = null, bool? enemyOverride = null)
     {
         if (evt.Kind == FormVisual.trap && evt.Channel == 0 && !friendlyTrap)
             evt.Duration = Mathf.Min(evt.Duration, FormCombatWorld.TrapWarningSeconds);
@@ -281,6 +457,8 @@ internal sealed class FormEffectsView : IDisposable
             && whiteboxOwner.EquippedCombat?.workshopWhitebox == true);
         FormAttack shotSkill = shotOwner != null && shotOwner.CurrentFormId == evt.Form.ToString()
             ? shotOwner.EquippedCombat?.VisualAttack(true) : null;
+        if (evt.Channel == 2 && tdSkill != null) shotSkill = tdSkill;
+        if (evt.Scope == FormCombatWorld.TdScope && tdSkill?.HasArtwork != true) shotFallback = true;
         bool hasProjectileArt = shotSkill?.HasArtwork == true;
         bool drawTrail = evt.Channel == 2 && (whiteboxAttack || ProjectileTrail.IsFast(speed));
         bool trailOnly = evt.Channel == 2 && evt.Kind == FormVisual.none && !shotFallback && !hasProjectileArt && !whiteboxAttack;
@@ -328,8 +506,11 @@ internal sealed class FormEffectsView : IDisposable
             playback.ProjectileOwner = shotOwner;
             shotSkill.Retain();
             playback.ProjectileArtwork = CreateSprite(part.transform, "角色弹体", 10);
-            playback.ProjectileArtwork.sortingLayerID = shotOwner.CombatAnimator.Artwork.sortingLayerID;
-            playback.ProjectileArtwork.sortingOrder = shotOwner.CombatAnimator.Artwork.sortingOrder + 2;
+            if (shotOwner != null)
+            {
+                playback.ProjectileArtwork.sortingLayerID = shotOwner.CombatAnimator.Artwork.sortingLayerID;
+                playback.ProjectileArtwork.sortingOrder = shotOwner.CombatAnimator.Artwork.sortingOrder + 2;
+            }
         }
         if (drawTrail)
         {
@@ -349,7 +530,7 @@ internal sealed class FormEffectsView : IDisposable
             or FormVisual.cripple or FormVisual.bomb or FormVisual.drain or FormVisual.recall or FormVisual.charge
             or >= FormVisual.bloodpact and <= FormVisual.friendlyfire;
         NetworkFox owner = trailOnly ? null : find(evt.Owner).Player;
-        bool enemy = RangeGuideRenderer.IsEnemy(owner ?? shotOwner);
+        bool enemy = enemyOverride ?? RangeGuideRenderer.IsEnemy(owner ?? shotOwner);
         playback.EnemyTint = enemy;
         if (evt.Channel == 2)
         {
@@ -365,10 +546,9 @@ internal sealed class FormEffectsView : IDisposable
                 shake.ShakeExplosion(evt.Point, evt.Radius, owner != null && owner.IsLocalHuman);
         }
         if (!support && evt.Kind != FormVisual.trap && !damageField && !shield && !burn &&
-            owner != null && owner.CurrentFormId == evt.Form.ToString())
+            (tdSkill != null || owner != null && owner.CurrentFormId == evt.Form.ToString()))
         {
-            var combat = owner.EquippedCombat;
-            var skill = combat?.VisualAttack(evt.Ranged);
+            var skill = tdSkill ?? owner.EquippedCombat?.VisualAttack(evt.Ranged);
             if (skill != null && skill.Overlay != null && FormVisuals.Kind(skill.artKind) == evt.Kind)
             {
                 skill.Retain();
@@ -447,7 +627,8 @@ internal sealed class FormEffectsView : IDisposable
 
         if (wave)
             CreateWave(playback);
-        else if (!glyph && (ShowsAreaBoundary(evt.Kind) || evt.Kind == FormVisual.blast) && evt.Radius > 0f)
+        else if (!glyph && (ShowsAreaBoundary(evt.Kind) || evt.Kind == FormVisual.blast
+            || evt.Kind >= FormVisual.taunt) && (evt.Radius > 0f || evt.Kind >= FormVisual.taunt))
             playback.Ring = CreateRing(part, evt.Kind is FormVisual.ground or FormVisual.blast || damageField ? GroundEffectOrder : 0);
 
         active.Add(evt.Id, playback);
@@ -518,7 +699,9 @@ internal sealed class FormEffectsView : IDisposable
                 shotDirection = velocity.normalized;
             if (playback.ProjectileArtwork != null)
             {
-                byte facing = playback.ProjectileOwner != null ? playback.ProjectileOwner.CombatFacing(shotDirection) : evt.Facing;
+                Vector2 screen = FoxAnimator.ProjectAttackDirection(shotDirection, billboard);
+                int facing = playback.ProjectileOwner != null ? playback.ProjectileOwner.CombatFacing(shotDirection)
+                    : FoxAnimator.ScreenDirection(screen.x, screen.y);
                 playback.ProjectileArtwork.sprite = playback.ProjectileSkill.EffectFrame(facing);
                 playback.ProjectileArtwork.flipX = facing > 4;
                 var art = playback.ProjectileArtwork.transform;
@@ -584,10 +767,11 @@ internal sealed class FormEffectsView : IDisposable
             else
             {
                 Color color = Tint(evt.Kind);
-                float pulse = evt.Kind is FormVisual.pull or FormVisual.trap
-                    ? (Mathf.Cos(age * 12f) + 1f) * .5f : 1f;
-                color.a = Mathf.Lerp(.68f, 1f, pulse);
-                DrawRing(playback.Ring, point, radius, .09f, color, Mathf.Lerp(.028f, .060f, pulse));
+                float drawRadius = radius > .05f ? radius : .62f;
+                float pulse = evt.Kind is FormVisual.pull or FormVisual.trap or >= FormVisual.taunt
+                    ? (Mathf.Cos(age * 10f) + 1f) * .5f : 1f;
+                color.a = Mathf.Lerp(.62f, .98f, pulse);
+                DrawRing(playback.Ring, evt.Kind == FormVisual.tether ? evt.Point : point, drawRadius, .09f, color, Mathf.Lerp(.028f, .058f, pulse));
             }
         }
 
@@ -669,6 +853,14 @@ internal sealed class FormEffectsView : IDisposable
         }
         else if (evt.Kind == FormVisual.parry)
             sizeIcon = Mathf.Lerp(.52f, 1.15f, progress);
+        else if (evt.Kind >= FormVisual.taunt)
+        {
+            float pop = age < .16f ? Mathf.Lerp(1.38f, 1f, age / .16f) : 1f;
+            float bob = Mathf.Sin(age * 6.5f) * .06f;
+            offset += billboard * new Vector3(0f, .82f + bob, 0f);
+            sizeIcon = .56f * pop;
+            alphaIcon = Mathf.Min(1f, (1f - progress) * 8f);
+        }
         if (evt.Channel == 2)
         {
             if (!playback.ShotFallback)
@@ -681,7 +873,10 @@ internal sealed class FormEffectsView : IDisposable
         }
         playback.Icon.transform.SetPositionAndRotation((Vector3)point + offset, area ? Quaternion.identity : billboard);
         playback.Icon.transform.localScale = Vector3.one * sizeIcon;
-        playback.Icon.color = new Color(1f, 1f, 1f, alphaIcon);
+        var iconTint = evt.Scope == FormCombatWorld.TdScope && evt.Channel == 2
+            ? RangeGuideRenderer.RimColor(playback.EnemyTint) : Color.white;
+        iconTint.a = alphaIcon;
+        playback.Icon.color = iconTint;
     }
 
     private static void DrawGlyph(Playback playback, Vector2 point, float age, float progress, Quaternion billboard)
