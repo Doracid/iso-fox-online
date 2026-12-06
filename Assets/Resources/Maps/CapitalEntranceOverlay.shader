@@ -38,8 +38,8 @@ Shader "Hidden/IsoWhitebox/CapitalEntranceOverlay"
             {
                 Fragment o;
                 float t = _Time.y;
-                float pulse = .68 + .27 * sin(t * 1.2) + .05 * sin(t * 6.1);
-                v.position.z -= _IconAnimation * .22 * sin(t * 1.55);
+                float pulse = .83 + .14 * sin(t * 1.2) + .03 * sin(t * 6.1);
+                v.position.z -= _IconAnimation * .28 * sin(t * 1.55);
                 o.position = UnityObjectToClipPos(v.position);
                 o.uv = v.uv;
                 o.color = v.color;

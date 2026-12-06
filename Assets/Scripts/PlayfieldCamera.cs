@@ -124,7 +124,6 @@ public sealed class PlayfieldCamera : MonoBehaviour
         bossOverview = false;
         playerTarget = player;
         networkTarget = player != null ? player.GetComponent<NetworkFox>() : null;
-        if (arenaView != inArena) overworld?.SetArenaView(inArena);
         arenaView = inArena;
         UpdateFraming();
         ApplyShakeOffset();
@@ -133,7 +132,6 @@ public sealed class PlayfieldCamera : MonoBehaviour
     internal void SetBossOverview(Bounds bounds, Vector2 panOffset, float zoomScale)
     {
         ClearShake();
-        if (!arenaView) overworld?.SetArenaView(true);
         arenaView = bossOverview = true;
         bossOverviewBounds = bounds;
         bossPanOffset = panOffset;
@@ -175,7 +173,17 @@ public sealed class PlayfieldCamera : MonoBehaviour
         if ((!staticBounds.HasValue && ground == null) || view == null || view.aspect <= 0f)
             return;
 
-        if (Application.isPlaying) overworld?.SetArenaView(arenaView, AwayView);
+        bool survivalView = !arenaView && !staticBounds.HasValue && networkTarget?.IsInSurvivalTrial == true;
+        float flightProgress = survivalView ? networkTarget.TrialAscentProgress : 1f;
+        float ascent = Mathf.SmoothStep(0f, 1f, flightProgress);
+        if (Application.isPlaying)
+        {
+            overworld?.SetArenaView(arenaView, AwayView, survivalView);
+            TrialCombatArena.FormArena?.PresentTrialDeck(flightProgress);
+            if (survivalView)
+                overworld?.PresentTrialSkyline(transform, networkTarget.CurrentTrialFlight, ascent,
+                    Mathf.Max(0f, networkTarget.TrialFlightAge - NetworkFox.TrialAscentSeconds));
+        }
 
         Vector3 right = transform.right;
         Vector3 up = transform.up;
@@ -213,8 +221,8 @@ public sealed class PlayfieldCamera : MonoBehaviour
             halfHeight / (staticBounds.HasValue ? staticHeightFill : .68f));
         if (!staticBounds.HasValue && networkTarget?.IsInChallenge == true)
             view.orthographicSize = Mathf.Max(7.4f, 9.8f / view.aspect);
-        if (!staticBounds.HasValue && networkTarget?.IsInSurvivalTrial == true)
-            view.orthographicSize = Mathf.Max(9.6f, 13.5f / view.aspect);
+        if (survivalView)
+            view.orthographicSize = Mathf.Lerp(view.orthographicSize, Mathf.Max(12.4f, 17.2f / view.aspect), ascent);
         float overview = 0f;
         if (CityView)
         {
@@ -234,6 +242,12 @@ public sealed class PlayfieldCamera : MonoBehaviour
         if (!staticBounds.HasValue && playerTarget != null)
         {
             Vector3 focus = Vector3.Lerp(playerTarget.position, (Vector3)CapitalLayout.Field.center + Vector3.back * 2f, overview);
+            if (survivalView)
+            {
+                Vector3 arrival = Vector3.Lerp(CapitalLayout.SurvivalTrial.center, playerTarget.position, .22f) - up * 1.25f;
+                focus = Vector3.Lerp(networkTarget.CurrentTrialFlight.Landing, arrival, ascent);
+                focus += Vector3.back * (networkTarget.TrialHoverHeight * (1f - ascent));
+            }
             Vector3 offset = focus - transform.position;
             screenOffset = new(Vector3.Dot(offset, right), Vector3.Dot(offset, up));
         }
@@ -253,10 +267,11 @@ public sealed class PlayfieldCamera : MonoBehaviour
             else
             {
                 SetCityDepth(0f);
-                view.farClipPlane = defaultFarClip;
+                view.farClipPlane = survivalView ? Mathf.Max(defaultFarClip, 180f) : defaultFarClip;
             }
             if (Application.isPlaying && !staticBounds.HasValue)
-                view.backgroundColor = CityView ? new Color32(15, 23, 42, 255) : defaultBackground;
+                view.backgroundColor = survivalView ? Color.Lerp(new Color32(15, 23, 42, 255), new Color32(17, 26, 49, 255), ascent)
+                    : CityView ? new Color32(15, 23, 42, 255) : defaultBackground;
         }
     }
 

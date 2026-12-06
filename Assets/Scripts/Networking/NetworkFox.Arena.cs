@@ -278,7 +278,8 @@ public sealed partial class NetworkFox
     internal float DodgeRecharge => IsInChallenge ? WorkshopDesign.DefaultDodgeCooldown : EquippedCombat?.DodgeCooldown ?? WorkshopDesign.DefaultDodgeCooldown;
     internal bool FormsLocked => IsInTrialZone || IsInSurvivalTrial || InMatchArena || InTdMatch;
     internal string FormLockNotice => InMatchArena || InTdMatch ? "对局期间无法切换形态。" : WhiteboxTrialZone.FormsUnavailable;
-    private bool MayFight => !InTdMatch && (!InMatchArena || (ArenaAlive && (!isRaidBoss.Value || raidBossIncarnated.Value) && MatchArena.Active?.Playing == true));
+    private bool MayFight => !IsRisingToTrial && !InTdMatch
+        && (!InMatchArena || (ArenaAlive && (!isRaidBoss.Value || raidBossIncarnated.Value) && MatchArena.Active?.Playing == true));
 
     private float MonsterBuffStrength(ArenaPickupKind kind)
     {

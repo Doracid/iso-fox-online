@@ -811,8 +811,8 @@ internal sealed class ArenaView
         practiceLink.gameObject.SetActive(inSurvival || nearTrial);
         if (inSurvival)
         {
-            practiceLink.text = $"试炼场　生命 {Mathf.CeilToInt(player.SurvivalHealth)} / {Mathf.CeilToInt(player.SurvivalMaxHealth)}　Esc 退出";
-            PlaceHudMarker(practiceLink, activeCamera, player.TrialPosition, 2.05f);
+            practiceLink.text = player.IsRisingToTrial ? "正在升空 · Esc 退出" : "试炼场 · Esc 退出";
+            practiceLink.rectTransform.anchoredPosition = new Vector2(0f, -hud.rect.height * .5f + 42f);
         }
         else if (nearTrial)
         {

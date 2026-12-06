@@ -378,7 +378,7 @@ public sealed partial class TrialCombatArena : MonoBehaviour
             {
                 float maxHp = player.EquippedCombat?.MaxHealth ?? MatchArena.FullHealth;
                 list.Add(new FormCombatWorld.Actor(player.OwnerClientId, 1, player.TrialPosition, .35f,
-                    player: player, health: player.IsInSurvivalTrial ? player.SurvivalHealth : maxHp, maxHealth: maxHp));
+                    player: player, health: maxHp, maxHealth: maxHp));
             }
         return list;
     }

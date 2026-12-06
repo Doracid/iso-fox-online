@@ -3,6 +3,7 @@ Shader "Hidden/IsoWhitebox/CapitalSurface"
     Properties
     {
         [HideInInspector] _GroundDepthBias ("Ground depth bias", Float) = 0
+        [HideInInspector] _Skyline ("Distant city", Float) = 0
     }
     SubShader
     {
@@ -18,6 +19,7 @@ Shader "Hidden/IsoWhitebox/CapitalSurface"
             #include "UnityCG.cginc"
 
             float _GroundDepthBias;
+            float _Skyline;
 
             struct Vertex
             {
@@ -66,7 +68,14 @@ Shader "Hidden/IsoWhitebox/CapitalSurface"
                 float pulse = .87 + .29 * sin(_Time.y * .58 + phase);
                 float3 shaded = i.color.rgb * light * (1.0 + detail);
                 float3 warm = i.color.rgb * float3(1.12, .98, .80) * lerp(1.0, pulse, breathing);
-                return fixed4(lerp(shaded, warm, max(breathing, steady)), 1.0);
+                float3 color = lerp(shaded, warm, max(breathing, steady));
+                UNITY_BRANCH if (_Skyline > .001)
+                {
+                    float mist = .35 + .10 * sin(dot(i.world.xy, float2(.22, -.12)) + _Time.y * .14);
+                    float3 distant = lerp(color * float3(.74, .86, 1.03), float3(.09, .145, .25), mist);
+                    color = lerp(color, distant, _Skyline);
+                }
+                return fixed4(color, 1.0);
             }
             ENDCG
         }

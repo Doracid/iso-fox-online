@@ -6,7 +6,19 @@ public sealed partial class TrialCombatArena
     private const float SurvivalWallHeight = 1.05f;
     private Mesh survivalMesh, survivalFloorMesh;
     private Material survivalMaterial, survivalFloorMaterial;
+    private Transform survivalDeck;
+    private float deckProgress = 1f;
     private bool survivalRunning;
+
+    internal void PresentTrialDeck(float flightProgress)
+    {
+        if (survivalDeck == null || deckProgress == flightProgress) return;
+        deckProgress = flightProgress;
+        float rise = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(.52f, 1f, flightProgress));
+        survivalDeck.gameObject.SetActive(rise > 0f);
+        survivalDeck.localScale = Vector3.one * Mathf.Lerp(.35f, 1f, rise);
+        survivalDeck.localPosition = Vector3.forward * Mathf.Lerp(9f, 0f, rise);
+    }
 
     private void BuildSurvivalTrial()
     {
@@ -29,11 +41,21 @@ public sealed partial class TrialCombatArena
         if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null) return;
         Shader shader = Resources.Load<Shader>("Maps/CapitalSurface") ?? Resources.Load<Shader>("ArenaCoverDepth");
         if (shader == null) return;
+        survivalDeck = new GameObject("空中试炼台").transform;
+        survivalDeck.SetParent(transform, false);
         survivalMaterial = new Material(shader);
         survivalFloorMaterial = new Material(shader);
         if (survivalFloorMaterial.HasProperty("_GroundDepthBias")) survivalFloorMaterial.SetFloat("_GroundDepthBias", 1f);
 
         var floor = new MapGeometry();
+        // The masonry is below the playable deck and gives the platform a visible edge against the city.
+        Rect deck = CapitalLayout.Centered(Vector2.zero, area.width + .42f, area.height + .42f);
+        DeckSides(deck, .32f, .085f,
+            new Color32(70, 83, 113, 255), new Color32(88, 101, 128, 255));
+        DeckSides(CapitalLayout.Centered(Vector2.zero, area.width + .16f, area.height + .16f), 1.18f, .32f,
+            new Color32(44, 56, 85, 255), new Color32(59, 72, 102, 255));
+        DeckSides(deck, 1.38f, 1.18f,
+            new Color32(51, 70, 99, 255), new Color32(66, 90, 117, 255));
         floor.Tile(CapitalLayout.Centered(Vector2.zero, area.width, area.height), .085f, new Color32(49, 58, 78, 255));
         for (int y = 0; y < 20; y++)
         for (int x = 0; x < 20; x++)
@@ -43,6 +65,15 @@ public sealed partial class TrialCombatArena
         }
         survivalFloorMesh = Draw(floor, "试炼场石砖", survivalFloorMaterial);
         survivalMesh = Draw(fence, "试炼场方形围栏", survivalMaterial);
+
+        void DeckSides(Rect rim, float bottom, float top, Color west, Color south)
+        {
+            float x = rim.xMin, y = rim.yMin, right = rim.xMax, far = rim.yMax;
+            fence.Quad(new(x, y, bottom), new(x, far, bottom), new(x, far, top), new(x, y, top), west);
+            fence.Quad(new(right, y, bottom), new(x, y, bottom), new(x, y, top), new(right, y, top), south);
+            fence.Quad(new(right, far, bottom), new(right, y, bottom), new(right, y, top), new(right, far, top), west);
+            fence.Quad(new(x, far, bottom), new(right, far, bottom), new(right, far, top), new(x, far, top), south);
+        }
 
         void FenceLine(Vector2 center, bool vertical)
         {
@@ -66,7 +97,7 @@ public sealed partial class TrialCombatArena
         Mesh Draw(MapGeometry geometry, string label, Material material)
         {
             var visual = new GameObject(label, typeof(MeshFilter), typeof(MeshRenderer));
-            visual.transform.SetParent(transform, false);
+            visual.transform.SetParent(survivalDeck, false);
             Mesh mesh = geometry.Build(label);
             visual.GetComponent<MeshFilter>().sharedMesh = mesh;
             visual.GetComponent<MeshRenderer>().sharedMaterial = material;
@@ -80,7 +111,7 @@ public sealed partial class TrialCombatArena
         var clients = host.NetworkManager.ConnectedClientsList;
         foreach (var client in clients)
             if (client.PlayerObject != null && client.PlayerObject.TryGetComponent(out NetworkFox player)
-                && player.IsSpawned && player.IsInSurvivalTrial)
+                && player.IsSpawned && player.IsInSurvivalTrial && !player.IsRisingToTrial)
             {
                 occupied = true;
                 break;
@@ -118,7 +149,7 @@ public sealed partial class TrialCombatArena
             foreach (var client in clients)
             {
                 if (client.PlayerObject == null || !client.PlayerObject.TryGetComponent(out NetworkFox player)
-                    || !player.IsSpawned || !player.IsInSurvivalTrial) continue;
+                    || !player.IsSpawned || !player.IsInSurvivalTrial || player.IsRisingToTrial) continue;
                 float distance = (player.TrialPosition - item.State.Position).sqrMagnitude;
                 if (distance >= minimum) continue;
                 minimum = distance;
@@ -133,8 +164,6 @@ public sealed partial class TrialCombatArena
                 item.State.Position = ClampToArena(Vector2.MoveTowards(item.State.Position, nearest.TrialPosition, 3.1f * Time.fixedDeltaTime));
                 PublishTarget(item);
             }
-            else
-                nearest.TakeSurvivalDamage(24f);
         }
         return true;
     }

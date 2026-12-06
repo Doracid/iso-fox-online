@@ -158,7 +158,8 @@ public sealed partial class NetworkFox
         bool aboveHealthBar = InMatchArena && !deadInArena;
         float nameHeight = aboveHealthBar ? OverheadHealthBarHeight + OverheadHealthBarThickness * .5f
             : activeForm?.OverheadHeight ?? 1.48f;
-        Vector3 chatOrigin = IsInChallenge ? transform.position + Vector3.back * ChallengeElevation : transform.position;
+        float elevation = IsInChallenge ? ChallengeElevation : TrialHoverHeight;
+        Vector3 chatOrigin = transform.position + Vector3.back * elevation;
         chat.Layout(chatOrigin, nameHeight,
             !InTdBattle && (deadInArena || foxAnimator.Artwork.enabled),
             OverheadNickname(NetworkManager.ServerTime.Time), CanBeginNickname, open, text, history.Count, readChatMessage,

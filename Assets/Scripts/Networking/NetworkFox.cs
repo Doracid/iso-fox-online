@@ -1,5 +1,22 @@
+using System;
 using Unity.Netcode;
 using UnityEngine;
+
+internal struct TrialFlight : INetworkSerializable, IEquatable<TrialFlight>
+{
+    internal double StartedAt;
+    internal Vector2 Departure, Landing;
+
+    public void NetworkSerialize<T>(BufferSerializer<T> serializer) where T : IReaderWriter
+    {
+        serializer.SerializeValue(ref StartedAt);
+        serializer.SerializeValue(ref Departure);
+        serializer.SerializeValue(ref Landing);
+    }
+
+    public bool Equals(TrialFlight other) => StartedAt == other.StartedAt
+        && Departure.Equals(other.Departure) && Landing.Equals(other.Landing);
+}
 
 [RequireComponent(typeof(Rigidbody2D), typeof(FoxAnimator))]
 public sealed partial class NetworkFox : NetworkBehaviour
@@ -9,17 +26,29 @@ public sealed partial class NetworkFox : NetworkBehaviour
     private const byte Running = 16;
     private const double InputInterval = 1d / 20d;
     private const double InputTimeout = 0.5d;
+    internal const float TrialAscentSeconds = 3.2f;
 
     [SerializeField, Min(0f)] private float speed = 4.5f;
     [SerializeField] private GameObject ownerMarker;
 
     private readonly NetworkVariable<byte> pose = new(DownRight);
     private readonly NetworkVariable<double> survivalEntranceAt = new(0d, NetworkVariableReadPermission.Owner);
-    private readonly NetworkVariable<float> survivalHealth = new();
-    private double survivalHitAt;
-    internal bool IsInSurvivalTrial => survivalHealth.Value > 0f;
-    internal float SurvivalHealth => survivalHealth.Value;
-    internal float SurvivalMaxHealth => EquippedCombat?.MaxHealth ?? MatchArena.FullHealth;
+    private readonly NetworkVariable<TrialFlight> trialFlight = new();
+    private bool trialArtRaised;
+    internal bool IsInSurvivalTrial => trialFlight.Value.StartedAt > 0d;
+    internal TrialFlight CurrentTrialFlight => trialFlight.Value;
+    internal float TrialFlightAge => Mathf.Max(0f, (float)(ArenaTime - trialFlight.Value.StartedAt));
+    internal float TrialAscentProgress => Mathf.Clamp01(TrialFlightAge / TrialAscentSeconds);
+    internal bool IsRisingToTrial => IsInSurvivalTrial && TrialAscentProgress < 1f;
+    internal float TrialHoverHeight
+    {
+        get
+        {
+            if (!IsInSurvivalTrial) return 0f;
+            float progress = TrialAscentProgress;
+            return .33f * progress + 1.65f * Mathf.Sin(Mathf.PI * progress);
+        }
+    }
     internal double SurvivalEntranceAt => survivalEntranceAt.Value;
 
     private Rigidbody2D body;
@@ -73,6 +102,8 @@ public sealed partial class NetworkFox : NetworkBehaviour
 
     public override void OnNetworkDespawn()
     {
+        if (trialArtRaised) foxAnimator.SetElevationOffset(Vector3.zero);
+        trialArtRaised = false;
         transformationSparks?.Dispose();
         transformationSparks = null;
         workshopTransforming = false;
@@ -116,8 +147,7 @@ public sealed partial class NetworkFox : NetworkBehaviour
             market?.Resize();
             if (!wasShopping) UpdateChatInput();
             bool canMove = Application.isFocused && !chatEditing && !NicknameInputActive && !FormPanelOpen && !GameAudio.SettingsOpen && (InTdDesign || MayFight);
-            if (IsInSurvivalTrial && Application.isFocused && !chatEditing && !NicknameInputActive
-                && !FormPanelOpen && !GameAudio.SettingsOpen && Input.GetKeyDown(KeyCode.Escape))
+            if (IsInSurvivalTrial && Application.isFocused && Input.GetKeyDown(KeyCode.Escape))
                 ExitSurvivalTrialRpc();
             Vector2 movement = PlayerMovement.ReadScreenInput();
             SendInput(canMove ? movement : Vector2.zero);
@@ -154,6 +184,7 @@ public sealed partial class NetworkFox : NetworkBehaviour
             tdBodyHidden = InTdBattle;
             SetArenaBodyVisible(!tdBodyHidden && (!InMatchArena || ArenaAlive));
         }
+        StepTrialArt();
         StepChallengeArt();
         UpdateForms();
         UpdateShareWorkshop();
@@ -178,8 +209,7 @@ public sealed partial class NetworkFox : NetworkBehaviour
         Vector2 start = CapitalLayout.SurvivalTrial.center + Vector2.down * 5f;
         if (!TryPracticeLanding(start, out Vector2 landing)) return;
         survivalEntranceAt.Value = 0d;
-        survivalHealth.Value = SurvivalMaxHealth;
-        survivalHitAt = now + 1.2d;
+        trialFlight.Value = new TrialFlight { StartedAt = now, Departure = TrialPosition, Landing = landing };
         ResetArenaActions();
         Warp(landing);
     }
@@ -188,14 +218,13 @@ public sealed partial class NetworkFox : NetworkBehaviour
         && !InTdMatch && !IsInChallenge && !IsTransforming && !GenerationActive && upload == null
         && TrialCombatArena.FormArena != null && CapitalLayout.InsideEntrance(CapitalLayout.TrialEntrance, TrialPosition);
 
-    internal void TakeSurvivalDamage(float damage)
+    private void StepTrialArt()
     {
-        double now = ArenaTime;
-        if (!IsServer || !IsInSurvivalTrial || now < survivalHitAt || dodging) return;
-        survivalHitAt = now + .85d;
-        float remaining = survivalHealth.Value - damage;
-        if (remaining <= 0f) ExitSurvivalTrial();
-        else survivalHealth.Value = remaining;
+        bool raised = IsInSurvivalTrial;
+        if (!raised && !trialArtRaised) return;
+        trialArtRaised = raised;
+        if (foxAnimator.Artwork is SpriteRenderer art)
+            foxAnimator.SetElevationOffset(art.transform.parent.InverseTransformVector(Vector3.back * TrialHoverHeight));
     }
 
     [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Owner)]
@@ -208,7 +237,7 @@ public sealed partial class NetworkFox : NetworkBehaviour
     {
         Vector2 entrance = CapitalLayout.Entrances[CapitalLayout.TrialEntrance].Center;
         Vector2 street = new(0f, entrance.y);
-        survivalHealth.Value = 0f;
+        trialFlight.Value = default;
         survivalEntranceAt.Value = 0d;
         ResetArenaActions();
         Warp(TryPracticeLanding(street, out Vector2 landing) ? landing : CapitalLayout.Spawn);
@@ -267,6 +296,11 @@ public sealed partial class NetworkFox : NetworkBehaviour
             return;
         }
         UpdateSurvivalEntrance();
+        if (IsRisingToTrial)
+        {
+            body.linearVelocity = Vector2.zero;
+            return;
+        }
         UpdateChallengeEntrance();
         if (AdvanceChallengeMotion()) return;
         if (AdvanceArenaMotion())
@@ -281,7 +315,9 @@ public sealed partial class NetworkFox : NetworkBehaviour
             ? fleeDir
             : PlayerMovement.ToPlaneDirection(Decode(pendingInput));
         Vector2 desiredVelocity = desiredDir * moveSpeed;
-        if (FormWorld != null && FormWorld.IsOiled(CombatId))
+        if (IsInSurvivalTrial)
+            body.linearVelocity = Vector2.MoveTowards(body.linearVelocity, desiredVelocity * .68f, 8f * Time.fixedDeltaTime);
+        else if (FormWorld != null && FormWorld.IsOiled(CombatId))
             body.linearVelocity = Vector2.Lerp(body.linearVelocity, desiredVelocity, Mathf.Clamp01(Time.fixedDeltaTime * 3.8f));
         else
             body.linearVelocity = desiredVelocity;

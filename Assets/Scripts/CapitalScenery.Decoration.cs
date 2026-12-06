@@ -135,11 +135,11 @@ internal static partial class CapitalScenery
 
     internal const float SignElevation = 3.75f;
 
-    internal static void EntranceSigns(MapGeometry mesh, Vector3 viewRight)
+    internal static void EntranceSigns(MapGeometry mesh, Vector3 viewRight, Vector3 viewUp)
     {
         Vector3 right = new Vector3(viewRight.x, viewRight.y, 0f).normalized;
         if (right.sqrMagnitude < .5f) right = Vector3.right;
-        Vector3 vertical = Vector3.back;
+        Vector3 vertical = viewUp.normalized;
         foreach (var (center, mode) in CapitalLayout.Entrances)
         {
             if (mode == CapitalLayout.Activity.None) continue;
@@ -156,20 +156,30 @@ internal static partial class CapitalScenery
             Color metal = Color.Lerp(ink, new Color32(255, 242, 214, 218), .35f);
             Color shade = new Color(ink.r * .42f, ink.g * .48f, ink.b * .59f, .95f);
             Color shadow = new Color(ink.r * .29f, ink.g * .32f, ink.b * .42f, .97f);
+            Color glow = new(ink.r, ink.g, ink.b, .18f);
+            Color highlight = Color.Lerp(ink, new Color32(241, 251, 255, 244), .67f);
+            Orbit(glow, .64f, .020f, 16f, 148f);
+            Orbit(glow, .64f, .020f, 196f, 328f);
+            Orbit(ink, .59f, .018f, 24f, 66f);
+            Orbit(ink, .59f, .018f, 204f, 246f);
+            Spark(new(-.57f, .28f), .067f);
+            Spark(new(.56f, -.28f), .054f);
+            Spark(new(.34f, .53f), .030f);
             switch (mode)
             {
                 case CapitalLayout.Activity.Trial:
-                    Fill(shadow, new(-.42f, -.41f), new(.42f, -.41f), new(.34f, -.24f), new(-.34f, -.24f));
-                    Fill(shade, new(-.30f, -.24f), new(.30f, -.24f), new(.21f, -.15f), new(-.21f, -.15f));
-                    Sword(0f);
+                    Orbit(ink, .45f, .025f, 121f, 191f);
+                    Orbit(ink, .45f, .025f, 301f, 371f);
+                    Sword(18f, 1.07f);
+                    Spark(new(-.31f, .43f), .071f);
                     break;
                 case CapitalLayout.Activity.Arena:
                     Fill(shadow, new(0f, -.45f), new(.33f, -.21f), new(.36f, .27f),
                         new(0f, .40f), new(-.36f, .27f), new(-.33f, -.21f));
                     Path(new(-.29f, .23f), new(0f, .34f), new(.29f, .23f), new(.27f, -.17f),
                         new(0f, -.37f), new(-.27f, -.17f), new(-.29f, .23f));
-                    Sword(39f);
-                    Sword(-39f);
+                    Sword(38f, .92f);
+                    Sword(-38f, .92f);
                     break;
                 case CapitalLayout.Activity.BossRaid:
                     // Helm, horns, cheek plates and the glowing visor.
@@ -183,6 +193,9 @@ internal static partial class CapitalScenery
                     Fill(metal, new(.34f, .23f), new(0f, .38f), new(0f, .08f), new(.28f, .03f));
                     Fill(ink, new(-.26f, .01f), new(-.05f, -.04f), new(-.15f, -.13f), new(-.25f, -.08f));
                     Fill(ink, new(.26f, .01f), new(.05f, -.04f), new(.15f, -.13f), new(.25f, -.08f));
+                    Fill(highlight, new(-.25f, -.015f), new(-.095f, -.051f), new(-.189f, -.068f));
+                    Fill(highlight, new(.25f, -.015f), new(.095f, -.051f), new(.189f, -.068f));
+                    Gem(new(0f, .22f), .048f);
                     Path(new(-.15f, -.25f), new(0f, -.31f), new(.15f, -.25f));
                     break;
                 case CapitalLayout.Activity.Challenge:
@@ -205,6 +218,8 @@ internal static partial class CapitalScenery
                     Path(new(-.34f, .01f), new(-.34f, -.33f));
                     Path(new(.34f, .01f), new(.34f, -.33f));
                     Path(new(-.22f, -.31f), new(-.12f, -.34f), new(.02f, -.31f), new(.17f, -.34f), new(.24f, -.32f));
+                    Spark(new(-.23f, .33f), .076f);
+                    Spark(new(.24f, .20f), .048f);
                     break;
                 case CapitalLayout.Activity.TowerDefense:
                     DefenseBadge();
@@ -239,6 +254,7 @@ internal static partial class CapitalScenery
                 Fill(stoneSide, new(-.22f, -.091f), new(-.12f, -.091f), new(-.12f, -.074f), new(-.22f, -.074f));
                 Fill(stoneSide, new(.10f, -.165f), new(.21f, -.165f), new(.21f, -.148f), new(.10f, -.148f));
                 Fill(stoneSide, new(-.21f, -.233f), new(-.116f, -.233f), new(-.116f, -.215f), new(-.21f, -.215f));
+                Spark(new(.32f, .35f), .055f);
 
                 void Card(Vector2 offset, float angle, Color trim, Color enamel)
                 {
@@ -251,14 +267,44 @@ internal static partial class CapitalScenery
                 }
             }
 
-            void Sword(float angle)
+            void Sword(float angle, float scale)
             {
-                Vector2 Rot(Vector2 point) => FormCombatGeometry.Rotate(point, angle * Mathf.Deg2Rad);
-                Fill(metal, Rot(new(-.06f, -.18f)), Rot(new(.06f, -.18f)), Rot(new(.06f, .29f)), Rot(new(0f, .54f)), Rot(new(-.06f, .29f)));
-                Fill(shade, Rot(new(0f, -.18f)), Rot(new(.06f, -.18f)), Rot(new(.06f, .29f)), Rot(new(0f, .54f)));
-                Fill(ink, Rot(new(-.21f, -.21f)), Rot(new(.21f, -.21f)), Rot(new(.15f, -.13f)), Rot(new(-.15f, -.13f)));
-                Fill(shade, Rot(new(-.035f, -.42f)), Rot(new(.035f, -.42f)), Rot(new(.035f, -.21f)), Rot(new(-.035f, -.21f)));
-                Gem(emblem + Rot(new(0f, -.40f)), .07f);
+                Vector2 P(float x, float y) => FormCombatGeometry.Rotate(new Vector2(x, y) * scale, angle * Mathf.Deg2Rad);
+                Fill(glow, P(-.19f, -.17f), P(.19f, -.17f), P(.13f, .33f), P(0f, .66f), P(-.13f, .33f));
+                Fill(shade, P(0f, -.18f), P(.114f, -.08f), P(.078f, .33f), P(0f, .59f));
+                Fill(metal, P(0f, -.18f), P(0f, .59f), P(-.084f, .34f), P(-.12f, -.08f));
+                Fill(ink, P(.037f, -.10f), P(.114f, -.08f), P(.078f, .33f), P(0f, .59f));
+                Stroke(P(0f, -.095f), P(0f, .55f), .027f, highlight);
+                Fill(shadow, P(-.046f, -.43f), P(.046f, -.43f), P(.046f, -.18f), P(-.046f, -.18f));
+                for (int band = 0; band < 3; band++)
+                {
+                    float y = -.37f + band * .056f;
+                    Stroke(P(-.034f, y), P(.035f, y + .028f), .015f, metal);
+                }
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    Fill(ink, P(0f, -.225f), P(side * .145f, -.185f), P(side * .265f, -.10f), P(side * .205f, -.225f));
+                    Stroke(P(side * .07f, -.185f), P(side * .233f, -.128f), .019f, highlight);
+                }
+                Gem(P(0f, -.19f), .062f);
+                Gem(P(0f, -.43f), .048f);
+            }
+
+            void Orbit(Color tint, float radius, float width, float start, float end)
+            {
+                Vector2 Point(float degrees) => FormCombatGeometry.Rotate(Vector2.right * radius, degrees * Mathf.Deg2Rad);
+                const int steps = 14;
+                for (int step = 0; step < steps; step++)
+                    Stroke(Point(Mathf.Lerp(start, end, step / (float)steps)),
+                        Point(Mathf.Lerp(start, end, (step + 1f) / steps)), width, tint);
+            }
+
+            void Spark(Vector2 p, float radius)
+            {
+                Fill(glow, p - Vector2.right * radius * 1.25f, p + Vector2.up * radius * 1.8f,
+                    p + Vector2.right * radius * 1.25f, p - Vector2.up * radius * 1.8f);
+                Fill(highlight, p - Vector2.right * radius * .40f, p + Vector2.up * radius,
+                    p + Vector2.right * radius * .40f, p - Vector2.up * radius);
             }
             void Fill(Color tint, params Vector2[] points)
             {
@@ -275,12 +321,14 @@ internal static partial class CapitalScenery
                     World(p + Vector2.right * radius), World(p + Vector2.down * radius * 1.4f), ink);
             }
             void Segment(Vector2 a, Vector2 z, float width)
+                => Stroke(a, z, width, ink);
+            void Stroke(Vector2 a, Vector2 z, float width, Color tint)
             {
                 Vector2 delta = z - a;
                 Vector2 n = new Vector2(-delta.y, delta.x).normalized * (width * .5f);
-                mesh.Quad(World(a - n), World(a + n), World(z + n), World(z - n), ink);
+                mesh.Quad(World(a - n), World(a + n), World(z + n), World(z - n), tint);
             }
-            Vector3 World(Vector2 p) => origin + (right * p.x + vertical * p.y) * 1.42f;
+            Vector3 World(Vector2 p) => origin + (right * p.x + vertical * p.y) * 1.85f;
         }
     }
 }
